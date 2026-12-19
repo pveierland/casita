@@ -268,7 +268,12 @@ impl Service {
                 }
                 let start = Instant::now();
                 let mut download = dir.download()?;
-                let copied = tokio::io::copy(&mut hit.reader, &mut download.file).await?;
+                // The repository reader authenticates compressed chunks. There
+                // is no verified raw inode to clone or link into staging.
+                let capacity = hit.size.clamp(8192, 256 * 1024) as usize;
+                let mut writer = tokio::io::BufWriter::with_capacity(capacity, &mut download.file);
+                let copied = tokio::io::copy(&mut hit.reader, &mut writer).await?;
+                drop(writer);
                 if copied != hit.size {
                     return Err(Error::Backend);
                 }

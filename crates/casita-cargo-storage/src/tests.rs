@@ -394,3 +394,41 @@ async fn busy_uploads_leave_room_for_downloads() {
         result = service.stage(Operation::Get,request) => assert_eq!(result.unwrap().status(),Status::Missing),
     }
 }
+
+#[tokio::test]
+async fn downloaded_files_are_independent() {
+    let cache = Cache::open(casita::Repository::memory().unwrap())
+        .await
+        .unwrap();
+    let data = vec![23; 256 * 1024 + 1];
+    let hash = *blake3::hash(&data).as_bytes();
+    cache
+        .put(
+            CacheKey::Object(hash),
+            data.len() as u64,
+            &mut data.as_slice(),
+        )
+        .await
+        .unwrap();
+    let service = Service::new(cache);
+    let left = private();
+    let right = private();
+    let read = |dir: &tempfile::TempDir| {
+        service.transfer(
+            Operation::Get,
+            Transfer {
+                repository: service.repository(),
+                key: format!("object/{}", hex(hash)),
+                staging: dir.path().to_str().unwrap().into(),
+                expected_token: None,
+            },
+        )
+    };
+    tokio::try_join!(read(&left), read(&right)).unwrap();
+    let path = left.path().join("data");
+    fs::write(&path, b"changed").unwrap();
+    assert_eq!(fs::read(right.path().join("data")).unwrap(), data);
+    fs::remove_file(&path).unwrap();
+    read(&left).await.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), data);
+}
