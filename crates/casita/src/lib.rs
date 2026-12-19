@@ -245,7 +245,7 @@ pub use api::{
     VerifiedReader,
 };
 #[cfg(feature = "native")]
-pub use cache::{Cache, CacheHit, CacheKey};
+pub use cache::{Cache, CacheHit, CacheKey, CachePublication};
 #[cfg(feature = "native")]
 pub use metadata::{
     MetadataChange, MetadataCheck, MetadataCommitResult, MetadataCursor, MetadataKey, MetadataPage,

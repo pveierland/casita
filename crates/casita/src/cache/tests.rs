@@ -101,3 +101,81 @@ async fn conflicting_root_survives_an_immutable_upload() {
     assert_eq!(cache.repository.root(&name).await.unwrap(), Some(target));
     assert!(cache.get(key).await.is_err());
 }
+
+const INDEX: [u8; 32] = [42; 32];
+
+async fn replace(cache: &Cache, expected: Option<[u8; 32]>, mut data: &[u8]) -> CachePublication {
+    cache
+        .put_if(INDEX, expected, data.len() as u64, &mut data)
+        .await
+        .unwrap()
+}
+
+async fn version(cache: &Cache) -> [u8; 32] {
+    cache
+        .get(CacheKey::Index(INDEX))
+        .await
+        .unwrap()
+        .unwrap()
+        .version
+        .unwrap()
+}
+
+#[tokio::test]
+async fn concurrent_creators_can_merge_and_retry() {
+    use CachePublication::*;
+    let temp = tempfile::tempdir().unwrap();
+    let repo = Repository::local(temp.path()).await.unwrap();
+    let first = Cache::open(repo.clone()).await.unwrap();
+    let second = Cache::open(repo.clone()).await.unwrap();
+    let observer = Cache::open(repo).await.unwrap();
+    let (a, b) = tokio::join!(replace(&first, None, b"a"), replace(&second, None, b"b"));
+    assert!(matches!((a, b), (Stored, Conflict) | (Conflict, Stored)));
+    let key = CacheKey::Index(INDEX);
+    let mut hit = second.get(key).await.unwrap().unwrap();
+    let mut merged = Vec::new();
+    hit.reader.read_to_end(&mut merged).await.unwrap();
+    merged.push(if a == Stored { b'b' } else { b'a' });
+    merged.sort();
+    assert_eq!(replace(&second, hit.version, &merged).await, Stored);
+    assert_eq!(replace(&first, hit.version, b"lost").await, Conflict);
+    assert_eq!(contents(&observer, key).await, b"ab");
+}
+
+#[tokio::test]
+async fn version_tracks_publication_across_restart_and_recreation() {
+    use CachePublication::*;
+    let temp = tempfile::tempdir().unwrap();
+    let cache = Cache::open(Repository::local(temp.path()).await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(replace(&cache, None, b"a").await, Stored);
+    let original = version(&cache).await;
+    drop(cache);
+    let cache = Cache::open(Repository::local(temp.path()).await.unwrap())
+        .await
+        .unwrap();
+    cache
+        .put(
+            CacheKey::Object(blake3::hash(b"x").into()),
+            1,
+            &mut &b"x"[..],
+        )
+        .await
+        .unwrap();
+    assert_eq!(version(&cache).await, original);
+    assert_eq!(replace(&cache, Some(original), b"b").await, Stored);
+    assert_eq!(
+        replace(&cache, Some(version(&cache).await), b"a").await,
+        Stored
+    );
+    assert_eq!(replace(&cache, Some(original), b"lost").await, Conflict);
+    let latest = version(&cache).await;
+    let name = cache.root_name(CacheKey::Index(INDEX));
+    let target = cache.repository.root(&name).await.unwrap().unwrap();
+    assert!(cache.repository.remove_root(&name, &target).await.unwrap());
+    assert_eq!(replace(&cache, Some(latest), b"lost").await, Conflict);
+    assert_eq!(replace(&cache, None, b"a").await, Stored);
+    assert_eq!(replace(&cache, Some(latest), b"lost").await, Conflict);
+    assert_eq!(contents(&cache, CacheKey::Index(INDEX)).await, b"a");
+}

@@ -111,6 +111,8 @@ pub struct CacheHit {
     pub reader: VerifiedReader,
     /// Raw payload length.
     pub size: u64,
+    /// Version from the same snapshot, present only for indexes.
+    pub version: Option<[u8; 32]>,
 }
 
 fn invalid(message: &'static str) -> Error {
@@ -133,7 +135,6 @@ impl CacheKey {
 impl Cache {
     /// Return a verified stream from the same protected snapshot as the root.
     pub async fn get(&self, key: CacheKey) -> Result<Option<CacheHit>, Error> {
-        let digest = key.digest()?;
         let name = self.root_name(key);
         let snapshot = self.repository.retained_reader().await?;
         let Some(target) = snapshot.root(&name).await? else {
@@ -143,11 +144,31 @@ impl Cache {
             .open_verified(&target)
             .await?
             .ok_or_else(|| corrupt("missing cache object"))?;
-        if reader.record().payload().digest().as_bytes() != &digest {
-            return Err(corrupt("cache root has the wrong digest"));
-        }
+        let version = match key {
+            CacheKey::Object(digest) | CacheKey::Manifest(digest) => {
+                if reader.record().payload().digest().as_bytes() != &digest {
+                    return Err(corrupt("cache root has the wrong digest"));
+                }
+                None
+            }
+            CacheKey::Index(_) => {
+                let record = snapshot.get(&[version_key(&name)]).await?;
+                let token = record[0]
+                    .as_deref()
+                    .ok_or_else(|| corrupt("missing index version"))?;
+                Some(
+                    token
+                        .try_into()
+                        .map_err(|_| corrupt("invalid index version"))?,
+                )
+            }
+        };
         let size = reader.record().payload_size();
-        Ok(Some(CacheHit { reader, size }))
+        Ok(Some(CacheHit {
+            reader,
+            size,
+            version,
+        }))
     }
 
     /// Publish an immutable object or manifest after checking the entire upload.
@@ -192,6 +213,78 @@ impl Cache {
                         std::io::Error::other("cache root changed during publication"),
                     ))
                 }
+            }
+            Err(error) => Err(error).app(),
+        }
+    }
+}
+
+/// Outcome of a conditional cache write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CachePublication {
+    /// The new index and version committed together.
+    Stored,
+    /// The observed version is no longer current.
+    Conflict,
+}
+
+fn version_key(name: &RootName) -> MetadataKey {
+    metadata_key(name.as_str().as_bytes().to_vec())
+}
+
+impl Cache {
+    /// Publish an opaque index only if absent (`None`) or still at the supplied
+    /// version. Each successful publication issues a fresh random version,
+    /// including when the underlying bytes have already been stored.
+    pub async fn put_if(
+        &self,
+        key: [u8; 32],
+        expected: Option<[u8; 32]>,
+        size: u64,
+        reader: &mut (impl AsyncRead + Unpin),
+    ) -> Result<CachePublication, Error> {
+        let name = self.root_name(CacheKey::Index(key));
+        let version = version_key(&name);
+        let current = self.repository.root(&name).await?;
+        if current.is_some() != expected.is_some() {
+            return Ok(CachePublication::Conflict);
+        }
+        let mut checks = vec![MetadataCheck::Root {
+            name: name.clone(),
+            expected: current,
+        }];
+        if let Some(token) = expected {
+            checks.push(MetadataCheck::Record {
+                key: version.clone(),
+                expected: Some(token.to_vec().into()),
+            });
+        }
+        let session = self.repository.inner.mutation_session().await.app()?;
+        let staged = session
+            .stage_blob_reader(&mut reader.take(size.saturating_add(1)))
+            .await
+            .app()?;
+        let record = staged.record();
+        if record.payload_size() != size {
+            return Err(invalid("index payload size mismatch"));
+        }
+        let changes = vec![
+            MetadataChange::SetRoot {
+                name,
+                target: record.key().clone(),
+            },
+            MetadataChange::Set {
+                key: version,
+                value: nonce()?.to_vec().into(),
+            },
+        ];
+        match session
+            .publish_with_metadata(vec![staged], checks, changes)
+            .await
+        {
+            Ok(_) => Ok(CachePublication::Stored),
+            Err(RepositoryError::Metadata(MetadataError::CheckFailed { .. })) => {
+                Ok(CachePublication::Conflict)
             }
             Err(error) => Err(error).app(),
         }
