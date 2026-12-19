@@ -1,0 +1,154 @@
+//! Unary Cargo storage RPCs on a private Unix stream.
+#![forbid(unsafe_code)]
+#![cfg(unix)]
+
+#[cfg(test)]
+mod generation;
+mod wire;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{
+    Method, Request, Response, Version, body::Incoming, server::conn::http1, service::service_fn,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use prost::Message;
+use std::{convert::Infallible, time::Duration};
+use tokio::{net::UnixStream, time::timeout};
+use wire::{Offer, Transfer};
+
+const MAX_FRAME: usize = 65536;
+const MAX_MS: u64 = 200;
+
+#[derive(Clone)]
+pub struct Service;
+
+enum Error {
+    Invalid,
+    Unimplemented,
+    TooLarge,
+    Deadline,
+    MediaType,
+    Method,
+}
+
+type Reply = Response<Full<Bytes>>;
+
+impl Error {
+    fn response(self) -> Reply {
+        let (status, code) = match self {
+            Self::Invalid => (400, "invalid_argument"),
+            Self::Unimplemented => (404, "unimplemented"),
+            Self::TooLarge => (429, "resource_exhausted"),
+            Self::Deadline => (504, "deadline_exceeded"),
+            Self::MediaType => (415, "invalid_argument"),
+            Self::Method => (405, "unimplemented"),
+        };
+        Response::builder()
+            .status(status)
+            .header("Content-Type", "application/json")
+            .body(Full::from(format!(r#"{{"code":"{code}"}}"#)))
+            .unwrap()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Get,
+    Put,
+    PutIf,
+}
+
+impl Service {
+    /// Process requests serially until the peer closes this connection.
+    pub async fn serve_connection(&self, stream: UnixStream) -> Result<(), hyper::Error> {
+        http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(30))
+            .max_buf_size(16384)
+            .serve_connection(
+                TokioIo::new(stream),
+                service_fn(|request| async {
+                    Ok::<_, Infallible>(self.request(request).await.unwrap_or_else(Error::response))
+                }),
+            )
+            .await
+    }
+
+    async fn request(&self, request: Request<Incoming>) -> Result<Reply, Error> {
+        if request.method() != Method::POST {
+            return Err(Error::Method);
+        }
+        if request.version() != Version::HTTP_11 || request.uri().query().is_some() {
+            return Err(Error::Invalid);
+        }
+        let header = |key: &str| {
+            let mut values = request.headers().get_all(key).iter();
+            let value = values.next().ok_or(Error::Invalid)?;
+            if values.next().is_some() {
+                return Err(Error::Invalid);
+            }
+            value.to_str().map_err(|_| Error::Invalid)
+        };
+        if header("connect-protocol-version")? != "1" {
+            return Err(Error::Invalid);
+        }
+        if !header("content-type")?.eq_ignore_ascii_case("application/proto")
+            || request.headers().contains_key("content-encoding")
+        {
+            return Err(Error::MediaType);
+        }
+        let ms = header("connect-timeout-ms")?;
+        if ms.len() > 10 || !ms.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::Invalid);
+        }
+        let ms = ms.parse::<u64>().map_err(|_| Error::Invalid)?.min(MAX_MS);
+        if ms == 0 {
+            return Err(Error::Deadline);
+        }
+        let (parts, body) = request.into_parts();
+        timeout(Duration::from_millis(ms), async {
+            let path = parts
+                .uri
+                .path()
+                .strip_prefix("/cargo.storage.v1.StorageService/")
+                .ok_or(Error::Unimplemented)?;
+            let message = Limited::new(body, MAX_FRAME)
+                .collect()
+                .await
+                .map_err(|_| Error::TooLarge)?
+                .to_bytes();
+            let bytes = match path {
+                "GetCapabilities" => {
+                    self.capabilities(Offer::decode(message).map_err(|_| Error::Invalid)?)?
+                }
+                "Get" | "Put" | "PutIf" => {
+                    let op = match path {
+                        "Get" => Operation::Get,
+                        "Put" => Operation::Put,
+                        _ => Operation::PutIf,
+                    };
+                    self.transfer(op, Transfer::decode(message).map_err(|_| Error::Invalid)?)
+                        .await?
+                }
+                _ => return Err(Error::Unimplemented),
+            };
+            Ok(Response::builder()
+                .header("Content-Type", "application/proto")
+                .body(Full::from(bytes))
+                .unwrap())
+        })
+        .await
+        .map_err(|_| Error::Deadline)?
+    }
+
+    fn capabilities(&self, _offer: Offer) -> Result<Vec<u8>, Error> {
+        Err(Error::Unimplemented)
+    }
+    async fn transfer(&self, _operation: Operation, _request: Transfer) -> Result<Vec<u8>, Error> {
+        Err(Error::Unimplemented)
+    }
+}
+
+#[cfg(test)]
+mod tests;
