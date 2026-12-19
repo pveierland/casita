@@ -268,13 +268,16 @@ impl Service {
                 })
             }
             Operation::Put if !matches!(key, CacheKey::Index(_)) => {
-                let mut upload = dir.upload(limit)?;
+                let upload = dir.upload(limit)?;
                 metrics::staged(upload.size, start.elapsed());
                 if upload.size <= publication::MAX_BYTES {
                     let bytes = upload.read_exact().await?;
                     self.publications.put(&self.cache, key, bytes).await?;
                 } else {
-                    self.cache.put(key, upload.size, &mut upload.file).await?;
+                    // Amortize blocking file reads while the repository streams
+                    // and verifies the payload in its own bounded chunks.
+                    let mut input = tokio::io::BufReader::with_capacity(512 * 1024, upload.file);
+                    self.cache.put(key, upload.size, &mut input).await?;
                 }
                 Ok(result(Status::Stored))
             }

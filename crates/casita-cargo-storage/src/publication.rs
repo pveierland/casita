@@ -15,7 +15,7 @@ pub struct Queue {
 struct Pending {
     key: CacheKey,
     bytes: bytes::Bytes,
-    committed: oneshot::Sender<Result<(), Error>>,
+    committed: oneshot::Sender<()>,
 }
 
 impl Queue {
@@ -45,8 +45,8 @@ impl Queue {
                 }
             }
         };
-        if let Ok(result) = outcome {
-            return result;
+        if outcome.is_ok() {
+            return Ok(());
         }
         // Failed transaction or lost acknowledgement. Resolve each key
         // separately, including a possible committed winner.
@@ -58,17 +58,11 @@ impl Queue {
 
     async fn publish(cache: &Cache, batch: Vec<Pending>) {
         let uploads: Vec<_> = batch.iter().map(|p| (p.key, p.bytes.as_ref())).collect();
-        if uploads.len() == 1 {
-            let (key, mut body) = uploads[0];
-            let result = cache
-                .put(key, body.len() as u64, &mut body)
-                .await
-                .map_err(Error::from);
-            let pending = batch.into_iter().next().unwrap();
-            let _ = pending.committed.send(result);
-        } else if cache.put_group(&uploads).await.is_ok() {
+        // Even a single captured upload can use the verified slice writer.
+        // Avoid feeding it through another streaming scratch buffer.
+        if cache.put_group(&uploads).await.is_ok() {
             for pending in batch {
-                let _ = pending.committed.send(Ok(()));
+                let _ = pending.committed.send(());
             }
         }
     }

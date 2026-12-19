@@ -119,16 +119,39 @@ impl From<rustix::io::Errno> for Error {
 }
 
 impl Upload {
+    // One blocking job per small input, including the EOF check. The owned
+    // buffer outlives the caller's staging file and cannot subsequently change.
     pub async fn read_exact(self) -> Result<Vec<u8>, Error> {
-        use tokio::io::AsyncReadExt;
-        let mut bytes = Vec::with_capacity(self.size as usize + 1);
-        self.file
-            .take(self.size + 1)
-            .read_to_end(&mut bytes)
-            .await?;
-        if bytes.len() as u64 != self.size {
-            return Err(Error::Invalid);
+        use std::io::Read;
+        let file = self.file.into_std().await;
+        tokio::task::spawn_blocking(move || {
+            let mut bytes = Vec::with_capacity(self.size as usize + 1);
+            file.take(self.size + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 != self.size {
+                return Err(Error::Invalid);
+            }
+            Ok(bytes)
+        })
+        .await
+        .map_err(|_| Error::Backend)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn exact_upload_rejects_growth_and_truncation() {
+        for changed in [2, 4] {
+            let file = tempfile::tempfile().unwrap();
+            file.set_len(3).unwrap();
+            let upload = Upload {
+                size: 3,
+                file: file.try_clone().unwrap().into(),
+            };
+            file.set_len(changed).unwrap();
+            assert!(matches!(upload.read_exact().await, Err(Error::Invalid)));
         }
-        Ok(bytes)
     }
 }
