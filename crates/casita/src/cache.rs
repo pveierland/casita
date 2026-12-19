@@ -1,9 +1,16 @@
 //! Repository-local cache for clients that manage their own opaque indexes.
 
+use crate::RootRetention;
+use crate::VerifiedReader;
+use crate::api::ApplicationResult;
+use crate::metadata::MetadataError;
+use crate::repository::RepositoryError;
+use crate::repository::root_policy::policy_change;
 use crate::{
     Error, ErrorKind, MetadataChange, MetadataCheck, MetadataCommitResult, MetadataKey,
     NamespaceId, Repository, RootName,
 };
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// A cache address. Objects and manifests use the BLAKE3 hash of the raw bytes.
 /// An index is named independently of its contents.
@@ -18,6 +25,8 @@ pub enum CacheKey {
 }
 
 /// A persistent cache bound to a repository's application metadata.
+/// All cache roots permit eviction under local disk pressure. Each cache key
+/// retains its payload independently, even before publication of an index.
 /// The cache owns its generated root prefix and the `casita.cache.v1` namespace.
 #[derive(Clone)]
 pub struct Cache {
@@ -98,12 +107,6 @@ impl Cache {
         &self.repository
     }
 }
-
-use crate::VerifiedReader;
-use crate::api::ApplicationResult;
-use crate::metadata::MetadataError;
-use crate::repository::RepositoryError;
-use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// A protected cache read. Keep the reader until all bytes have been consumed.
 pub struct CacheHit {
@@ -195,10 +198,13 @@ impl Cache {
             name: name.clone(),
             expected: None,
         }];
-        let changes = vec![MetadataChange::SetRoot {
-            name: name.clone(),
-            target: target.clone(),
-        }];
+        let changes = vec![
+            policy_change(&name, RootRetention::Evictable),
+            MetadataChange::SetRoot {
+                name: name.clone(),
+                target: target.clone(),
+            },
+        ];
         match session
             .publish_with_metadata(vec![staged], checks, changes)
             .await
@@ -269,6 +275,7 @@ impl Cache {
             return Err(invalid("index payload size mismatch"));
         }
         let changes = vec![
+            policy_change(&name, RootRetention::Evictable),
             MetadataChange::SetRoot {
                 name,
                 target: record.key().clone(),

@@ -179,3 +179,63 @@ async fn version_tracks_publication_across_restart_and_recreation() {
     assert_eq!(replace(&cache, Some(latest), b"lost").await, Conflict);
     assert_eq!(contents(&cache, CacheKey::Index(INDEX)).await, b"a");
 }
+
+#[tokio::test]
+async fn collection_keeps_independent_members_and_protects_readers() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = Cache::open(Repository::local(temp.path()).await.unwrap())
+        .await
+        .unwrap();
+    let repo = cache.repository();
+    let object = CacheKey::Object(blake3::hash(b"shared").into());
+    cache.put(object, 6, &mut &b"shared"[..]).await.unwrap();
+    repo.collect().await.unwrap();
+    let shared = repo.root(&cache.root_name(object)).await.unwrap().unwrap();
+    let permanent = RootName::try_from("archive").unwrap();
+    repo.set_root(permanent.clone(), shared.clone())
+        .await
+        .unwrap();
+
+    let bytes = vec![42; 128 * 1024];
+    let manifest = CacheKey::Manifest(blake3::hash(&bytes).into());
+    cache
+        .put(manifest, bytes.len() as u64, &mut bytes.as_slice())
+        .await
+        .unwrap();
+    repo.collect().await.unwrap();
+    assert_eq!(
+        replace(&cache, None, b"opaque").await,
+        CachePublication::Stored
+    );
+    repo.collect().await.unwrap();
+    let index = CacheKey::Index(INDEX);
+    for key in [object, manifest, index] {
+        assert_eq!(
+            repo.root_retention(&cache.root_name(key)).await.unwrap(),
+            Some(crate::RootRetention::Evictable)
+        );
+    }
+    assert_eq!(contents(&cache, object).await, b"shared");
+    let mut hit = cache.get(manifest).await.unwrap().unwrap();
+    let mut prefix = [0; 16];
+    hit.reader.read_exact(&mut prefix).await.unwrap();
+    let cancelled = cache.get(index).await.unwrap().unwrap();
+    let abandoned = cancelled.reader.record().key().clone();
+    while repo.inner.evict_next_root().await.unwrap().is_some() {}
+    drop(cancelled);
+    repo.collect().await.unwrap();
+    for key in [object, manifest, index] {
+        assert!(cache.get(key).await.unwrap().is_none());
+    }
+    let mut rest = Vec::new();
+    hit.reader.read_to_end(&mut rest).await.unwrap();
+    assert_eq!(rest, bytes[16..]);
+    drop(hit);
+    repo.collect().await.unwrap();
+    assert!(repo.object(&abandoned).await.unwrap().is_none());
+    assert_eq!(repo.root(&permanent).await.unwrap(), Some(shared.clone()));
+    let mut reader = repo.open_verified(&shared).await.unwrap().unwrap();
+    let mut retained = Vec::new();
+    reader.read_to_end(&mut retained).await.unwrap();
+    assert_eq!(retained, b"shared");
+}
