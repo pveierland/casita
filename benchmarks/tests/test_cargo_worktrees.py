@@ -44,3 +44,17 @@ class Worktrees(unittest.TestCase):
             suite.main(["--output", str(path)])
             rows = json.loads(path.read_text())["samples"][0]["rows"]
             self.assertEqual([row["libraries"] for row in rows], [1, 1, 0])
+
+    def test_matrix_boundaries(self):
+        from benchmarks.suites.cargo_matrix import cases
+        pressure = {int(name.split("-")[1]) for group, name, _ in cases() if group == "pressure"}
+        for boundary in (32, 128, 256):
+            self.assertLessEqual({boundary - 1, boundary, boundary + 1}, pressure)
+        self.assertIn(272, pressure)
+
+    def test_two_writers_and_fresh_readers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "result.json"
+            suite.main(["--scenario", "divergent", "--clients", "2", "--output", str(path)])
+            rows = json.loads(path.read_text())["samples"][0]["rows"]
+            self.assertEqual([row["phase"] for row in rows], ["concurrent"] * 2 + ["restored"] * 2)

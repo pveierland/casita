@@ -56,3 +56,39 @@ deviation. On Linux, the runner samples RSS, CPU and descriptor count of
 Cargo and the foreground server every 10 ms. Samples can miss short peaks.
 Child CPU includes the compiler. Resource samples are absent on systems
 without procfs and for detached servers.
+
+## Concurrent and interrupted worktrees
+
+```sh
+cargo build --release -p casita-cargo-storage --example evict_object
+python3 benchmarks/suites/cargo_matrix.py --cargo "$CLIENT" --service "$SERVER" \
+  --groups controls,work,parallel,payload,pressure,recovery \
+  --evict target/release/examples/evict_object --output matrix
+```
+
+Use a fresh output directory. The matrix records every command and failure.
+Select groups independently. The work group includes an explicitly trusted
+workspace script which only watches its own source and emits a constant
+answer. The pressure group covers 31–33, 127–129, 255–257 and 272 libraries.
+These straddle channel, lookup and deferred-upload capacities in the pinned
+client. Counts of libraries do not predict queue occupancy.
+
+For a single case, use the worktree runner with `--providers persistent`,
+`--trim --metrics` and `--scenario`. Identical and divergent writers wait
+at a barrier after obtaining their lockfiles. Compare 1, 2, 4, 8, 16
+clients using `--clients`, with and without `--shared-home`. Each pending
+writer gets a replay. A new reader for each distinct input must execute the
+right code. Add `--require-hit` to require full restoration. Concurrent rows
+omit child CPU because process-wide accounting cannot separate writers.
+Count service calls once at the sample level.
+
+The edit scenario changes and reverts a tracked environment input.
+Read-only checks that changed input compiles without uploads. Partial removes
+one published object reference while the server is stopped. Death kills
+the service after the writer exits. Drop, cancel and replacement forward
+real requests through a private socket and intercept a successful conditional
+write response. Drop closes the connection, cancel kills Cargo before
+delivery and replacement disconnects retries to leave a pending intent.
+The replacement starts a fresh repository at the original client address
+and rejects any replay into that destination. Faults are correctness probes.
+Their forwarding and synchronization overhead precludes latency comparisons.

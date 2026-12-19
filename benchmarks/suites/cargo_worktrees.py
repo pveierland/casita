@@ -2,12 +2,18 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+
+if __package__:
+    from .cargo_faults import interrupted
+else:
+    from cargo_faults import interrupted
 import random
 import re
 import resource
@@ -54,12 +60,23 @@ def registry(root, count, size):
     return packages
 
 
-def project(path, packages):
+def project(path, packages, trusted=False):
+    if trusted:
+        write(path / "Cargo.toml", '[workspace]\nmembers=["app"]\nresolver="3"\n')
+        path = path / "app"
+        write(path / "build.rs", '''fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("answer"), "trusted").unwrap();
+}
+''')
     dependencies = "".join(f'{name}="=0.1.0"\n' for name in packages)
     # Keep an isolated fixture under the benchmark runner's workspace.
     workspace = "" if (path.parent / "Cargo.toml").is_file() else "[workspace]\n"
     write(path / "Cargo.toml", workspace + '[package]\nname="app"\nversion="0.1.0"\nedition="2021"\n[dependencies]\n' + dependencies)
     calls = "".join(f'println!("{{}} {{}}", {name}::value(), {name}::input());\n' for name in packages)
+    if trusted:
+        calls += 'assert_eq!(include_str!(concat!(env!("OUT_DIR"), "/answer")), "trusted");\n'
     write(path / "src/main.rs", 'fn main(){\n' + calls +
           'println!("{} {}", env!("CARGO_MANIFEST_DIR"), env!("APP_MARKER"));\n}\n')
 
@@ -186,7 +203,7 @@ def summary(samples):
             for key, values in groups.items()}
 
 
-def invoke(args, provider, label, phase, variant="alpha", shared_home=False):
+def invoke(args, provider, label, phase, variant="alpha", shared_home=False, barrier=None, cancel=None):
     root = provider.root
     work = root / label
     app = work / "app"
@@ -202,20 +219,32 @@ def invoke(args, provider, label, phase, variant="alpha", shared_home=False):
     cmd = [args.cargo, *args.work.split(), "--locked", "-v", f"-j{args.jobs}"]
     if provider.mode != "off":
         cmd += ["-Zbuild-cache"]
+        if args.trusted_script:
+            cmd += ["-Zbuild-cache-script=app"]
     if args.trim:
         cmd += ["--config", 'profile.dev.trim-paths="all"', "--config", 'profile.release.trim-paths="all"']
     if args.metrics:
         env["CARGO_LOG"] = "cargo::shared_storage::tier::persistence=debug"
-    offset = len(provider.calls())
+    offset = 0 if barrier else len(provider.calls())
+    if barrier:
+        barrier.wait(timeout=60)
     samples = dict(cargo={}, service={})
     done = threading.Event()
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.monotonic()
     with subprocess.Popen(cmd, cwd=app, env=env, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.PIPE, text=True) as proc:
+                          stderr=subprocess.DEVNULL if cancel is not None else subprocess.PIPE, text=True) as proc:
         thread = threading.Thread(target=monitor, args=(done, proc.pid, provider, samples))
         thread.start()
         try:
+            if cancel is not None:
+                if not cancel.wait(timeout=10):
+                    proc.kill()
+                    raise RuntimeError("index publication never started")
+                proc.kill()
+                proc.wait()
+                return dict(label=label, phase=phase, wall_ms=1000 * (time.monotonic() - start),
+                            cancelled=True)
             _, stderr = proc.communicate(timeout=300)
         except subprocess.TimeoutExpired:
             proc.kill()
@@ -233,19 +262,95 @@ def invoke(args, provider, label, phase, variant="alpha", shared_home=False):
     if args.work.startswith("build"):
         binary = target / ("release" if "--release" in args.work else "debug") / "app"
         output = subprocess.check_output([binary], text=True).splitlines()
+        if args.trusted_script:
+            app = app / "app"
         expected = [f"{i} {variant}" for i in range(args.libraries)] + [f"{app} {label}"]
         if output != expected:
             raise RuntimeError(f"wrong linked values or checkout path: {output}")
-    calls = provider.calls()[offset:]
+    calls = [] if barrier else provider.calls()[offset:]
     return dict(label=label, phase=phase, wall_ms=elapsed, commands=commands,
                 resources=samples, calls=calls,
                 flush=[line for line in stderr.splitlines() if "storage flush" in line],
                 verified_bytes=sum(row["bytes"] for row in calls
                                    if row["outcome"] in ("STATUS_STORED", "STATUS_PRESENT")),
                 libraries=sum(name.startswith("pressure") for name in commands),
-                cpu_s=after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime,
+                cpu_s=None if barrier else after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime,
                 pending=len(list(home.glob("storage/v2/.outbox/*/*.json"))),
                 storage=disk(root), repository=disk(provider.repo))
+
+
+def simultaneous(args, provider):
+    barrier = threading.Barrier(args.clients)
+    if args.shared_home:
+        provider.configure(provider.root / "home", {})
+    inputs = [f"input-{i}" if args.scenario == "divergent" else "alpha"
+              for i in range(args.clients)]
+    with ThreadPoolExecutor(max_workers=args.clients) as pool:
+        writers = [pool.submit(invoke, args, provider, f"writer-{i}", "concurrent",
+                               variant, args.shared_home, barrier)
+                   for i, variant in enumerate(inputs)]
+        rows = [writer.result() for writer in writers]
+    for i, variant in enumerate(inputs):
+        if rows[i]["pending"]:
+            rows.append(invoke(args, provider, f"writer-{i}", "replay", variant, args.shared_home))
+    for i, variant in enumerate(dict.fromkeys(inputs)):
+        restored = invoke(args, provider, f"reader-{i}", "restored", variant)
+        if args.require_hit and restored["libraries"]:
+            raise RuntimeError(f"concurrent publication missing for {variant}")
+        rows.append(restored)
+    return dict(provider=provider.mode, rows=rows, calls=provider.calls())
+
+
+def recovery(args, provider):
+    scenario = args.scenario
+    if scenario in ("drop", "cancel", "replacement"):
+        with interrupted(provider, scenario) as committed:
+            cancel = committed if scenario == "cancel" else None
+            rows = [invoke(args, provider, "writer", "interrupted", cancel=cancel)]
+        if scenario == "replacement" and not rows[0]["pending"]:
+            raise RuntimeError("expected a pending upload after the lost response")
+        if scenario == "replacement":
+            # Keep exactly the same endpoint path after replacing the repository.
+            provider.stop()
+            provider.endpoint = provider.root / "proxy.sock"
+    else:
+        rows = [invoke(args, provider, "writer", "cold")]
+        if rows[0]["pending"]:
+            rows.append(invoke(args, provider, "writer", "replay"))
+    if scenario == "death":
+        provider.process.kill()
+        provider.process.wait(timeout=10)
+        provider.process = None
+        provider.endpoint.unlink(missing_ok=True)
+    else:
+        provider.stop()
+    if scenario == "partial":
+        key = next(call["key"] for call in provider.calls()
+                   if call["key"].startswith("object/") and call["outcome"] == "STATUS_STORED")
+        subprocess.run([args.evict, provider.repo, key.split("/")[1]], check=True)
+    if scenario == "replacement":
+        provider.repo.rename(provider.root / "old")
+    provider.start(*(["--read-only"] if scenario == "read-only" else []))
+    if scenario == "replacement":
+        replay = invoke(args, provider, "writer", "noop")
+        if any(call["method"].startswith("Put") for call in replay["calls"]):
+            raise RuntimeError("replayed uploads into a replacement repository")
+        rows.append(replay)
+    if scenario == "edit":
+        rows.append(invoke(args, provider, "writer", "edit", "beta"))
+        rows.append(invoke(args, provider, "writer", "revert"))
+    consumer = invoke(args, provider, "reader", "restored")
+    rows.append(consumer)
+    if scenario in ("replacement", "partial") and not consumer["libraries"]:
+        raise RuntimeError("expected an incomplete cache entry to require compilation")
+    if scenario == "read-only":
+        changed = invoke(args, provider, "changed", "edited", "beta")
+        if not changed["libraries"] or any(row["method"].startswith("Put") for row in changed["calls"]):
+            raise RuntimeError("read-only service received writes or supplied stale data")
+        rows.append(changed)
+    if scenario not in ("replacement", "partial") and args.require_hit and consumer["libraries"]:
+        raise RuntimeError("failed to restore committed variant")
+    return dict(provider=provider.mode, rows=rows, lifetime=provider.events)
 
 
 def sample(args, mode):
@@ -253,10 +358,14 @@ def sample(args, mode):
         root = Path(tmp).resolve()
         registry_dir = root / "registry"
         registry_dir.mkdir()
-        project(root / "fixture", registry(registry_dir, args.libraries, args.payload))
+        project(root / "fixture", registry(registry_dir, args.libraries, args.payload), args.trusted_script)
         provider = Provider(root, mode, args.service, args.metrics)
         try:
             provider.start()
+            if args.scenario in ("identical", "divergent"):
+                return simultaneous(args, provider)
+            if args.scenario != "restart":
+                return recovery(args, provider)
             rows = [invoke(args, provider, "producer", "cold")]
             if rows[0]["libraries"] != args.libraries:
                 raise RuntimeError("incomplete cold build")
@@ -276,6 +385,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=["smoke", "standard"], default="smoke")
     parser.add_argument("--cargo", type=Path, default=Path(shutil.which("cargo")))
+    parser.add_argument("--scenario", choices=["restart", "identical", "divergent", "edit",
+                        "read-only", "partial", "replacement", "death", "drop", "cancel"], default="restart")
+    parser.add_argument("--shared-home", action="store_true")
+    parser.add_argument("--clients", type=int, choices=[1, 2, 4, 8, 16], default=2)
+    parser.add_argument("--evict", type=Path)
+    parser.add_argument("--trusted-script", action="store_true")
     parser.add_argument("--metrics", action="store_true")
     parser.add_argument("--service", type=Path)
     parser.add_argument("--providers", default="off")
@@ -296,6 +411,12 @@ def main(argv=None):
         if not args.service:
             parser.error("service binary required")
         args.service = args.service.resolve(strict=True)
+    if args.scenario not in ("restart", "identical", "divergent"):
+        if modes != ["persistent"]:
+            parser.error("recovery requires --providers persistent")
+        if args.scenario == "partial" and not args.evict:
+            parser.error("partial eviction requires --evict")
+        args.metrics = True
     samples = []
     randomizer = random.Random(42)
     for _ in range(args.repetitions):
