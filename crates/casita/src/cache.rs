@@ -1,6 +1,7 @@
 //! Repository-local cache for clients that manage their own opaque indexes.
 
 mod observations;
+mod occupancy;
 pub(crate) mod timings;
 use crate::RootRetention;
 use crate::VerifiedReader;
@@ -12,6 +13,7 @@ use crate::{
     Error, ErrorKind, MetadataChange, MetadataCheck, MetadataCommitResult, MetadataKey,
     NamespaceId, Repository, RootName,
 };
+pub use occupancy::CacheOccupancy;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// A cache address. Objects and manifests use the BLAKE3 hash of the raw bytes.

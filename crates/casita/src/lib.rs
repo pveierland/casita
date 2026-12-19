@@ -247,7 +247,7 @@ pub use api::{
 #[cfg(feature = "native")]
 pub use cache::timings::CacheTimings;
 #[cfg(feature = "native")]
-pub use cache::{Cache, CacheHit, CacheKey, CachePublication};
+pub use cache::{Cache, CacheHit, CacheKey, CacheOccupancy, CachePublication};
 #[cfg(feature = "native")]
 pub use metadata::{
     MetadataChange, MetadataCheck, MetadataCommitResult, MetadataCursor, MetadataKey, MetadataPage,
