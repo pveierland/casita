@@ -504,6 +504,15 @@
   ],
   "entrypoints": [
     {
+      "id": "cargo-projects",
+      "suite_id": "repository-e2e",
+      "title": "Linked libraries and locked source recovery in private checkouts",
+      "kind": "module",
+      "target": "benchmarks.suites.cargo_projects",
+      "profiles": ["smoke", "standard"],
+      "correctness": ["private linked library", "runtime identity", "fresh no-op"]
+    },
+    {
       "id": "cargo-worktrees",
       "suite_id": "repository-e2e",
       "title": "Cargo worktree builds with private outputs",

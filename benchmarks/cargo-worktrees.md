@@ -73,6 +73,14 @@ answer. The pressure group covers 31–33, 127–129, 255–257 and 272 librarie
 These straddle channel, lookup and deferred-upload capacities in the pinned
 client. Counts of libraries do not predict queue occupancy.
 
+For clients that cap distinct prefetch keys and pending publications at
+4,096, run the larger cases separately with `--groups large --jobs 5`.
+This group builds 4,095, 4,096 and 4,097 libraries in separate repositories
+and checks the executable's output for every library in each checkout.
+Check the pending count and committed indexes before interpreting a
+difference as a limit on publication. The writer can drain its backlog
+during compilation.
+
 For a single case, use the worktree runner with `--providers persistent`,
 `--trim --metrics` and `--scenario`. Identical and divergent writers wait
 at a barrier after obtaining their lockfiles. Compare 1, 2, 4, 8, 16
@@ -92,3 +100,35 @@ delivery and replacement disconnects retries to leave a pending intent.
 The replacement starts a fresh repository at the original client address
 and rejects any replay into that destination. Faults are correctness probes.
 Their forwarding and synchronization overhead precludes latency comparisons.
+
+## Locked projects and source recovery
+
+Use `benchmark run cargo-projects` for the stand-alone linked-library smoke
+test. For larger runs supply a clean source tree with its matching lockfile
+and a local registry containing the required archives and index. Supply
+`--git-db` for Casita to seed only Cargo's git database. Keep the registry
+and source snapshot constant across providers.
+
+```sh
+python3 -m benchmarks.cli run cargo-projects --project pulldown-cmark \
+  --cargo "$CLIENT" --registry "$REGISTRY" --source "$SOURCE" \
+  --mode directory --output pulldown-directory.json
+python3 -m benchmarks.cli run cargo-projects --project casita \
+  --cargo "$CLIENT" --registry "$REGISTRY" --source "$SOURCE" \
+  --git-db "$DB" --mode persistent --service "$SERVER" --output service.json
+python3 -m benchmarks.cli run cargo-projects --project cargo \
+  --cargo "$CLIENT" --registry "$REGISTRY" --source "$SOURCE" \
+  --mode off --output cargo.json
+python3 -m benchmarks.cli run cargo-projects --source-recovery \
+  --cargo "$CLIENT" --service "$SERVER" --output sources.json
+```
+
+The real-project runner checks the exact library argument in the application
+compiler invocation, runs the resulting executable and requires zero warm
+compiler commands. The source case uses an ephemeral loopback sparse index.
+It deletes the seed home, disables archive downloads, restarts the service
+read-only, and requires a verified service read while fetching into an empty
+home. Then it shuts down both listeners and builds offline using ordinary
+Cargo. Index access during the fresh fetch remains intentional.
+
+See the [workload pins and samples](reports/cargo-worktrees/README.md).

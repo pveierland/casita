@@ -1,0 +1,78 @@
+{
+  "cargo": "3ebe6d9c12811b6454b131391dade341a9a67c4f942b39ee744a1b5f7c2a8f82",
+  "events": [],
+  "jobs": 3,
+  "lock": "48440de0c6e7cc2647397d88341cf465dade6b07de4d793227cd849af2dc8649",
+  "mode": "local",
+  "phases": [
+    {
+      "bytes": 0,
+      "child_cpu_s": 4.311339,
+      "compiler_hits": 0,
+      "compiler_misses": 5,
+      "disk": {
+        "allocated": 13997056,
+        "logical": 23988473
+      },
+      "executable": "3142d04413638ec6538df099bed9a82e552a18091037a5407bc6d3abedf1a271",
+      "flush": [],
+      "methods": {},
+      "outcomes": {},
+      "pending": 0,
+      "phase": "producer",
+      "repository": {
+        "allocated": 0,
+        "logical": 0
+      },
+      "rustc": 9,
+      "wall_s": 3.0043618270028674
+    },
+    {
+      "bytes": 0,
+      "child_cpu_s": 5.487436000000001,
+      "compiler_hits": 0,
+      "compiler_misses": 6,
+      "disk": {
+        "allocated": 14539776,
+        "logical": 24669148
+      },
+      "executable": "3142d04413638ec6538df099bed9a82e552a18091037a5407bc6d3abedf1a271",
+      "flush": [],
+      "methods": {},
+      "outcomes": {},
+      "pending": 0,
+      "phase": "consumer",
+      "repository": {
+        "allocated": 0,
+        "logical": 0
+      },
+      "rustc": 9,
+      "wall_s": 3.8959398490005697
+    },
+    {
+      "bytes": 0,
+      "child_cpu_s": 0.07492600000000094,
+      "compiler_hits": 0,
+      "compiler_misses": 0,
+      "disk": {
+        "allocated": 14539776,
+        "logical": 24669148
+      },
+      "executable": "3142d04413638ec6538df099bed9a82e552a18091037a5407bc6d3abedf1a271",
+      "flush": [],
+      "methods": {},
+      "outcomes": {},
+      "pending": 0,
+      "phase": "warm",
+      "repository": {
+        "allocated": 0,
+        "logical": 0
+      },
+      "rustc": 0,
+      "wall_s": 0.07997165199776646
+    }
+  ],
+  "project": "pulldown-cmark",
+  "service": null,
+  "source": "09ea14a8dd8f271874e8484b2c2ab4f689703c06532bcccc0305a9f489933dd1"
+}

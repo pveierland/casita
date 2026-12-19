@@ -51,6 +51,8 @@ class Worktrees(unittest.TestCase):
         for boundary in (32, 128, 256):
             self.assertLessEqual({boundary - 1, boundary, boundary + 1}, pressure)
         self.assertIn(272, pressure)
+        large = {int(name.split("-")[1]) for group, name, _ in cases() if group == "large"}
+        self.assertEqual(large, {4095, 4096, 4097})
 
     def test_two_writers_and_fresh_readers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -58,3 +60,11 @@ class Worktrees(unittest.TestCase):
             suite.main(["--scenario", "divergent", "--clients", "2", "--output", str(path)])
             rows = json.loads(path.read_text())["samples"][0]["rows"]
             self.assertEqual([row["phase"] for row in rows], ["concurrent"] * 2 + ["restored"] * 2)
+
+    def test_linked_project(self):
+        from benchmarks.suites import cargo_projects
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "results.json"
+            cargo_projects.main(["--output", str(path)])
+            phases = json.loads(path.read_text())["phases"]
+            self.assertEqual([phase["rustc"] for phase in phases], [2, 2, 0])

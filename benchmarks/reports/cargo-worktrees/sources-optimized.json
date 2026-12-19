@@ -1,0 +1,264 @@
+{
+  "cargo": "1210f2891cfc26a2126147a7e15c3b02b3b78a595d6fbc84dffdc90ff717f463",
+  "rows": [
+    {
+      "calls": [],
+      "command": [
+        "generate-lockfile"
+      ],
+      "loaded": 0,
+      "requests": [
+        "/config.json",
+        "/pr/es/pressure000"
+      ]
+    },
+    {
+      "calls": [
+        {
+          "bytes": 0,
+          "commit_us": 0,
+          "elapsed_us": 49,
+          "error": null,
+          "flush_us": 0,
+          "key": "",
+          "method": "GetCapabilities",
+          "outcome": "capabilities",
+          "payload_us": 0,
+          "queue_us": 0,
+          "staging_us": 0,
+          "verified_download_us": 0,
+          "verify_ns": 0
+        },
+        {
+          "bytes": 0,
+          "commit_us": 0,
+          "elapsed_us": 2735,
+          "error": null,
+          "flush_us": 0,
+          "key": "index/c99d1bf1ee02497129c988efd086bc6596bc7d7db16afa7ddd13ca7eda1ff803",
+          "method": "Get",
+          "outcome": "STATUS_MISSING",
+          "payload_us": 0,
+          "queue_us": 0,
+          "staging_us": 51,
+          "verified_download_us": 0,
+          "verify_ns": 0
+        },
+        {
+          "bytes": 320,
+          "commit_us": 3048,
+          "elapsed_us": 17885,
+          "error": null,
+          "flush_us": 9052,
+          "key": "object/7e72f22f480fb4717824acf242551ad8c6dcb4e07751fc8907200959f517a6d3",
+          "method": "Put",
+          "outcome": "STATUS_STORED",
+          "payload_us": 863,
+          "queue_us": 1,
+          "staging_us": 88,
+          "verified_download_us": 0,
+          "verify_ns": 792
+        },
+        {
+          "bytes": 222,
+          "commit_us": 3094,
+          "elapsed_us": 34311,
+          "error": null,
+          "flush_us": 13550,
+          "key": "manifest/30fa4b03bea6c1b70dd9e243f852485b051e45f54d601c93d8feb901f0e990b5",
+          "method": "Put",
+          "outcome": "STATUS_STORED",
+          "payload_us": 849,
+          "queue_us": 1,
+          "staging_us": 56,
+          "verified_download_us": 0,
+          "verify_ns": 1783
+        },
+        {
+          "bytes": 0,
+          "commit_us": 0,
+          "elapsed_us": 926,
+          "error": null,
+          "flush_us": 0,
+          "key": "index/c99d1bf1ee02497129c988efd086bc6596bc7d7db16afa7ddd13ca7eda1ff803",
+          "method": "Get",
+          "outcome": "STATUS_MISSING",
+          "payload_us": 0,
+          "queue_us": 0,
+          "staging_us": 40,
+          "verified_download_us": 0,
+          "verify_ns": 0
+        },
+        {
+          "bytes": 196,
+          "commit_us": 1959,
+          "elapsed_us": 28710,
+          "error": null,
+          "flush_us": 19225,
+          "key": "index/c99d1bf1ee02497129c988efd086bc6596bc7d7db16afa7ddd13ca7eda1ff803",
+          "method": "PutIf",
+          "outcome": "STATUS_STORED",
+          "payload_us": 1907,
+          "queue_us": 1,
+          "staging_us": 44,
+          "verified_download_us": 0,
+          "verify_ns": 140
+        },
+        {
+          "bytes": 246,
+          "commit_us": 1676,
+          "elapsed_us": 32844,
+          "error": null,
+          "flush_us": 19968,
+          "key": "object/2e39d8706914e479261a4dd44a812fcd7153618534d65b9cb1a724f1c769f93b",
+          "method": "Put",
+          "outcome": "STATUS_STORED",
+          "payload_us": 2197,
+          "queue_us": 2,
+          "staging_us": 51,
+          "verified_download_us": 0,
+          "verify_ns": 1242
+        },
+        {
+          "bytes": 222,
+          "commit_us": 1655,
+          "elapsed_us": 31969,
+          "error": null,
+          "flush_us": 16530,
+          "key": "manifest/40bf4f4de98fb1be194ab8ed06e1343f47ae111604c458ee981fc92986272660",
+          "method": "Put",
+          "outcome": "STATUS_STORED",
+          "payload_us": 2511,
+          "queue_us": 1,
+          "staging_us": 40,
+          "verified_download_us": 0,
+          "verify_ns": 1303
+        },
+        {
+          "bytes": 0,
+          "commit_us": 0,
+          "elapsed_us": 2854,
+          "error": null,
+          "flush_us": 0,
+          "key": "index/f90946e1397eaa94b2d3c2f8c8ca453dfab30a8167100321dad2cf905b44d646",
+          "method": "Get",
+          "outcome": "STATUS_MISSING",
+          "payload_us": 0,
+          "queue_us": 0,
+          "staging_us": 44,
+          "verified_download_us": 0,
+          "verify_ns": 0
+        },
+        {
+          "bytes": 196,
+          "commit_us": 2909,
+          "elapsed_us": 30411,
+          "error": null,
+          "flush_us": 11189,
+          "key": "index/f90946e1397eaa94b2d3c2f8c8ca453dfab30a8167100321dad2cf905b44d646",
+          "method": "PutIf",
+          "outcome": "STATUS_STORED",
+          "payload_us": 3135,
+          "queue_us": 2,
+          "staging_us": 50,
+          "verified_download_us": 0,
+          "verify_ns": 300
+        }
+      ],
+      "command": [
+        "fetch",
+        "--locked",
+        "-Zsource-cache"
+      ],
+      "loaded": 0,
+      "requests": [
+        "/archive/pressure000-0.1.0.crate"
+      ]
+    },
+    {
+      "calls": [
+        {
+          "bytes": 0,
+          "commit_us": 0,
+          "elapsed_us": 44,
+          "error": null,
+          "flush_us": 0,
+          "key": "",
+          "method": "GetCapabilities",
+          "outcome": "capabilities",
+          "payload_us": 0,
+          "queue_us": 0,
+          "staging_us": 0,
+          "verified_download_us": 0,
+          "verify_ns": 0
+        },
+        {
+          "bytes": 196,
+          "commit_us": 0,
+          "elapsed_us": 7705,
+          "error": null,
+          "flush_us": 0,
+          "key": "index/c99d1bf1ee02497129c988efd086bc6596bc7d7db16afa7ddd13ca7eda1ff803",
+          "method": "Get",
+          "outcome": "STATUS_PRESENT",
+          "payload_us": 0,
+          "queue_us": 0,
+          "staging_us": 52,
+          "verified_download_us": 318,
+          "verify_ns": 0
+        },
+        {
+          "bytes": 222,
+          "commit_us": 0,
+          "elapsed_us": 2904,
+          "error": null,
+          "flush_us": 0,
+          "key": "manifest/30fa4b03bea6c1b70dd9e243f852485b051e45f54d601c93d8feb901f0e990b5",
+          "method": "Get",
+          "outcome": "STATUS_PRESENT",
+          "payload_us": 0,
+          "queue_us": 0,
+          "staging_us": 53,
+          "verified_download_us": 300,
+          "verify_ns": 0
+        },
+        {
+          "bytes": 320,
+          "commit_us": 0,
+          "elapsed_us": 1440,
+          "error": null,
+          "flush_us": 0,
+          "key": "object/7e72f22f480fb4717824acf242551ad8c6dcb4e07751fc8907200959f517a6d3",
+          "method": "Get",
+          "outcome": "STATUS_PRESENT",
+          "payload_us": 0,
+          "queue_us": 0,
+          "staging_us": 44,
+          "verified_download_us": 264,
+          "verify_ns": 0
+        }
+      ],
+      "command": [
+        "fetch",
+        "--locked",
+        "-Zsource-cache"
+      ],
+      "loaded": 1,
+      "requests": [
+        "/config.json",
+        "/pr/es/pressure000"
+      ]
+    },
+    {
+      "calls": [],
+      "command": [
+        "build",
+        "--offline",
+        "--locked"
+      ],
+      "loaded": 0,
+      "requests": []
+    }
+  ],
+  "service": "3dee46e2cdbc8393141982a6c620233e31e854fbeda5a76aae88594a3ceb947f"
+}

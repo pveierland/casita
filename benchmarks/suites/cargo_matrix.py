@@ -23,6 +23,8 @@ def cases():
         yield "payload", f"payload-{size}", ["--payload", str(size), "--providers", "directory,persistent"]
     for count in (31, 32, 33, 127, 128, 129, 255, 256, 257, 272):
         yield "pressure", f"pressure-{count}", ["--libraries", str(count), "--payload", "0"]
+    for count in (4095, 4096, 4097):
+        yield "large", f"pressure-{count}", ["--libraries", str(count), "--payload", "0"]
     for scenario in ("edit", "read-only", "partial", "replacement", "death", "drop", "cancel"):
         yield "recovery", scenario, ["--scenario", scenario]
 
