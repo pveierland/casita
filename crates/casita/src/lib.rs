@@ -245,6 +245,8 @@ pub use api::{
     VerifiedReader,
 };
 #[cfg(feature = "native")]
+pub use cache::timings::CacheTimings;
+#[cfg(feature = "native")]
 pub use cache::{Cache, CacheHit, CacheKey, CachePublication};
 #[cfg(feature = "native")]
 pub use metadata::{

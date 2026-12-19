@@ -381,6 +381,7 @@ impl Publication {
     ) -> LockedCommit {
         let publication = self.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
+        let timings = crate::cache::timings::current();
         crate::metadata::spawn_lease_task(async move {
             let _protection = protection;
             let catalog_only = mutation.is_none();
@@ -392,6 +393,7 @@ impl Publication {
                     phase: 3,
                     started: std::time::Instant::now(),
                 };
+                let flush = crate::cache::timings::timer(&timings, |t| &mut t.flush);
                 let prepared = if publication.lock.is_some() {
                     publication.prepare(base).await?
                 } else {
@@ -399,6 +401,7 @@ impl Publication {
                     crate::blob::PreparedCatalog::unchanged()
                 }
                 .with_protection(_protection.clone());
+                drop(flush);
                 match prepared.catalog() {
                     Some(catalog) => {
                         mutation.set_payload_catalog(catalog.to_vec());
@@ -414,7 +417,9 @@ impl Publication {
                     phase: 4,
                     started: std::time::Instant::now(),
                 };
+                let commit = crate::cache::timings::timer(&timings, |t| &mut t.commit);
                 let committed = publication.metadata.commit(&base.revision, mutation).await;
+                drop(commit);
                 #[cfg(test)]
                 drop(phase);
                 #[cfg(test)]

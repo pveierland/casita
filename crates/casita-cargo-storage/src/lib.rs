@@ -4,7 +4,9 @@
 
 #[cfg(test)]
 mod generation;
+mod metrics;
 mod staging;
+use std::{fs::File, sync::Arc, time::Instant};
 mod wire;
 use casita::{CacheKey, CachePublication};
 use staging::Staging;
@@ -29,6 +31,7 @@ const MAX_MS: u64 = 200;
 pub struct Service {
     cache: Cache,
     access: Access,
+    metrics: Option<Arc<File>>,
 }
 
 #[derive(Debug)]
@@ -90,7 +93,20 @@ impl Service {
             .await
     }
 
+    pub fn with_metrics(mut self, file: File) -> Self {
+        self.metrics = Some(Arc::new(file));
+        self
+    }
+
     async fn request(&self, request: Request<Incoming>) -> Result<Reply, Error> {
+        if let Some(file) = &self.metrics {
+            let path = request.uri().path().to_owned();
+            metrics::measure(file, &path, self.dispatch(request)).await
+        } else {
+            self.dispatch(request).await
+        }
+    }
+    async fn dispatch(&self, request: Request<Incoming>) -> Result<Reply, Error> {
         if request.method() != Method::POST {
             return Err(Error::Method);
         }
@@ -135,6 +151,7 @@ impl Service {
                 .to_bytes();
             let bytes = match path {
                 "GetCapabilities" => {
+                    metrics::outcome("capabilities");
                     self.capabilities(Offer::decode(message).map_err(|_| Error::Invalid)?)?
                 }
                 "Get" | "Put" | "PutIf" => {
@@ -160,6 +177,7 @@ impl Service {
     pub fn new(cache: Cache) -> Self {
         Self {
             cache,
+            metrics: None,
             access: Access::ReadOnly,
         }
     }
@@ -167,6 +185,7 @@ impl Service {
     pub fn writable(cache: Cache) -> Self {
         Self {
             cache,
+            metrics: None,
             access: Access::ReadWrite,
         }
     }
@@ -197,9 +216,10 @@ impl Service {
         if self.access == Access::ReadOnly && !matches!(operation, Operation::Get) {
             return Err(Error::PermissionDenied);
         }
-        self.stage(operation, request)
-            .await
-            .map(|result| result.encode_to_vec())
+        self.stage(operation, request).await.map(|result| {
+            metrics::outcome(result.status().as_str_name());
+            result.encode_to_vec()
+        })
     }
 
     async fn stage(
@@ -216,22 +236,27 @@ impl Service {
             CacheKey::Manifest(_) => 1 << 24,
             CacheKey::Index(_) => 1 << 22,
         };
+        metrics::key(&request.key);
+        let start = Instant::now();
         let dir = Staging::open(&request.staging)?;
         match operation {
             Operation::Get => {
                 dir.check_empty()?;
+                metrics::staged(0, start.elapsed());
                 let Some(mut hit) = self.cache.get(key).await? else {
                     return Ok(result(Status::Missing));
                 };
                 if hit.size > limit {
                     return Err(Error::Backend);
                 }
+                let start = Instant::now();
                 let mut download = dir.download()?;
                 let copied = tokio::io::copy(&mut hit.reader, &mut download.file).await?;
                 if copied != hit.size {
                     return Err(Error::Backend);
                 }
                 download.finish();
+                metrics::downloaded(copied, start.elapsed());
                 Ok(TransferResult {
                     size: Some(hit.size),
                     token: hit.version.map(hex),
@@ -240,6 +265,7 @@ impl Service {
             }
             Operation::Put if !matches!(key, CacheKey::Index(_)) => {
                 let mut upload = dir.upload(limit)?;
+                metrics::staged(upload.size, start.elapsed());
                 self.cache.put(key, upload.size, &mut upload.file).await?;
                 Ok(result(Status::Stored))
             }
@@ -249,6 +275,7 @@ impl Service {
                 };
                 let expected = request.expected_token.as_deref().map(digest).transpose()?;
                 let mut upload = dir.upload(limit)?;
+                metrics::staged(upload.size, start.elapsed());
                 let status = match self
                     .cache
                     .put_if(index, expected, upload.size, &mut upload.file)

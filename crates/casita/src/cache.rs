@@ -1,5 +1,6 @@
 //! Repository-local cache for clients that manage their own opaque indexes.
 
+pub(crate) mod timings;
 use crate::RootRetention;
 use crate::VerifiedReader;
 use crate::api::ApplicationResult;
@@ -185,10 +186,14 @@ impl Cache {
         let digest = key.digest()?;
         let name = self.root_name(key);
         let session = self.repository.inner.mutation_session().await.app()?;
+        let timings = timings::current();
+        let payload = timings::timer(&timings, |t| &mut t.payload);
         let staged = session
             .stage_blob_reader(&mut reader.take(size.saturating_add(1)))
             .await
             .app()?;
+        drop(payload);
+        let verification = timings::timer(&timings, |t| &mut t.verification);
         let record = staged.record();
         if record.payload_size() != size || record.payload().digest().as_bytes() != &digest {
             return Err(invalid("cache payload size or digest mismatch"));
@@ -198,6 +203,7 @@ impl Cache {
             name: name.clone(),
             expected: None,
         }];
+        drop(verification);
         let changes = vec![
             policy_change(&name, RootRetention::Evictable),
             MetadataChange::SetRoot {
@@ -266,14 +272,19 @@ impl Cache {
             });
         }
         let session = self.repository.inner.mutation_session().await.app()?;
+        let timings = timings::current();
+        let payload = timings::timer(&timings, |t| &mut t.payload);
         let staged = session
             .stage_blob_reader(&mut reader.take(size.saturating_add(1)))
             .await
             .app()?;
+        drop(payload);
+        let verification = timings::timer(&timings, |t| &mut t.verification);
         let record = staged.record();
         if record.payload_size() != size {
             return Err(invalid("index payload size mismatch"));
         }
+        drop(verification);
         let changes = vec![
             policy_change(&name, RootRetention::Evictable),
             MetadataChange::SetRoot {

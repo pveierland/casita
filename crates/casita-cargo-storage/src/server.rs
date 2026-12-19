@@ -18,6 +18,9 @@ struct Options {
     /// Restrict clients to reads.
     #[arg(long)]
     read_only: bool,
+    /// Append request counts, cache keys and phase durations as JSON lines.
+    #[arg(long)]
+    metrics: Option<PathBuf>,
 }
 
 #[tokio::main(worker_threads = 4)]
@@ -43,6 +46,17 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Service::writable(cache)
     };
 
+    let service = if let Some(path) = options.metrics {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)?;
+        service.with_metrics(file)
+    } else {
+        service
+    };
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = UnixListener::bind(&endpoint)?;

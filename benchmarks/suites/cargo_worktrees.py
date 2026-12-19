@@ -14,6 +14,8 @@ import resource
 import shutil
 import signal
 import socket
+import statistics
+import threading
 import subprocess
 import tarfile
 import tempfile
@@ -79,7 +81,7 @@ def disk(root):
 
 
 class Provider:
-    def __init__(self, root, mode, service):
+    def __init__(self, root, mode, service, metrics=False):
         self.root = root
         self.mode = mode
         self.service = service
@@ -87,15 +89,23 @@ class Provider:
         self.repo = root / "repo"
         self.process = None
         self.events = []
-        self.pid = None
+        self.metrics = root / 'calls.jsonl' if metrics else None
+
+    def metrics_args(self):
+        return ["--metrics", str(self.metrics)] if self.metrics else []
+
+    def calls(self):
+        if self.metrics and self.metrics.exists():
+            return [json.loads(line) for line in self.metrics.read_text().splitlines()]
+        return []
 
     def start(self, *args):
         if self.mode != "persistent":
             return
         start = time.monotonic()
         self.process = subprocess.Popen([self.service, "--endpoint", self.endpoint,
-                                         "--repository", self.repo, *args])
-        self.pid = self.process.pid
+                                         "--repository", self.repo, *self.metrics_args(), *args])
+
         while not self.endpoint.exists():
             if self.process.poll() is not None or time.monotonic() - start > 10:
                 raise RuntimeError("service failed to start")
@@ -109,7 +119,7 @@ class Provider:
         if self.mode in ("persistent", "unavailable"):
             env["CARGO_STORAGE_ENDPOINT"] = str(self.endpoint)
         if self.mode == "launched":
-            command = [str(self.service), "--repository", str(self.repo)]
+            command = [str(self.service), "--repository", str(self.repo), *self.metrics_args()]
             config += (f'[storage]\nprovider="fixture"\n[storage.providers.fixture]\n'
                        f'endpoint={json.dumps(str(self.endpoint))}\ncommand={json.dumps(command)}\n')
         if not (home / "config.toml").exists():
@@ -139,6 +149,43 @@ class Provider:
         self.events.append(dict(stop_ms=(time.monotonic() - start) * 1000))
 
 
+def sample_process(pid, samples):
+    if not pid:
+        return
+    try:
+        path = Path(f"/proc/{pid}")
+        fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+        cpu = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+        rss = int(fields[21]) * os.sysconf("SC_PAGESIZE")
+        descriptors = len(os.listdir(path / "fd"))
+    except (OSError, IndexError, ValueError):
+        return
+    samples.setdefault("start_cpu_s", cpu)
+    samples["cpu_s"] = cpu - samples["start_cpu_s"]
+    samples["peak_rss"] = max(samples.get("peak_rss", 0), rss)
+    samples["peak_fds"] = max(samples.get("peak_fds", 0), descriptors)
+
+
+def monitor(done, client, provider, samples):
+    while not done.is_set():
+        sample_process(client, samples["cargo"])
+        if provider.process:
+            sample_process(provider.process.pid, samples["service"])
+        done.wait(.01)
+
+
+def summary(samples):
+    groups = {}
+    for sample in samples:
+        for row in sample["rows"]:
+            key = sample["provider"] + "/" + row["phase"]
+            groups.setdefault(key, []).append(row["wall_ms"])
+    return {key: dict(n=len(values), median_ms=statistics.median(values),
+                      p95_ms=sorted(values)[(95 * len(values) - 1) // 100],
+                      stdev_ms=statistics.pstdev(values))
+            for key, values in groups.items()}
+
+
 def invoke(args, provider, label, phase, variant="alpha", shared_home=False):
     root = provider.root
     work = root / label
@@ -157,14 +204,30 @@ def invoke(args, provider, label, phase, variant="alpha", shared_home=False):
         cmd += ["-Zbuild-cache"]
     if args.trim:
         cmd += ["--config", 'profile.dev.trim-paths="all"', "--config", 'profile.release.trim-paths="all"']
+    if args.metrics:
+        env["CARGO_LOG"] = "cargo::shared_storage::tier::persistence=debug"
+    offset = len(provider.calls())
+    samples = dict(cargo={}, service={})
+    done = threading.Event()
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.monotonic()
-    proc = subprocess.run(cmd, cwd=app, env=env, capture_output=True, text=True, timeout=300)
+    with subprocess.Popen(cmd, cwd=app, env=env, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, text=True) as proc:
+        thread = threading.Thread(target=monitor, args=(done, proc.pid, provider, samples))
+        thread.start()
+        try:
+            _, stderr = proc.communicate(timeout=300)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            raise
+        finally:
+            done.set()
+            thread.join()
     elapsed = 1000 * (time.monotonic() - start)
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     if proc.returncode:
-        raise RuntimeError(proc.stderr[-4000:])
-    commands = re.findall(r"Running `[^\n]*?rustc --crate-name (\w+)", proc.stderr)
+        raise RuntimeError(stderr[-4000:])
+    commands = re.findall(r"Running `[^\n]*?rustc --crate-name (\w+)", stderr)
     if phase == "noop" and commands:
         raise RuntimeError(f"unexpected compilation: {commands}")
     if args.work.startswith("build"):
@@ -173,7 +236,12 @@ def invoke(args, provider, label, phase, variant="alpha", shared_home=False):
         expected = [f"{i} {variant}" for i in range(args.libraries)] + [f"{app} {label}"]
         if output != expected:
             raise RuntimeError(f"wrong linked values or checkout path: {output}")
+    calls = provider.calls()[offset:]
     return dict(label=label, phase=phase, wall_ms=elapsed, commands=commands,
+                resources=samples, calls=calls,
+                flush=[line for line in stderr.splitlines() if "storage flush" in line],
+                verified_bytes=sum(row["bytes"] for row in calls
+                                   if row["outcome"] in ("STATUS_STORED", "STATUS_PRESENT")),
                 libraries=sum(name.startswith("pressure") for name in commands),
                 cpu_s=after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime,
                 pending=len(list(home.glob("storage/v2/.outbox/*/*.json"))),
@@ -186,7 +254,7 @@ def sample(args, mode):
         registry_dir = root / "registry"
         registry_dir.mkdir()
         project(root / "fixture", registry(registry_dir, args.libraries, args.payload))
-        provider = Provider(root, mode, args.service)
+        provider = Provider(root, mode, args.service, args.metrics)
         try:
             provider.start()
             rows = [invoke(args, provider, "producer", "cold")]
@@ -208,6 +276,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=["smoke", "standard"], default="smoke")
     parser.add_argument("--cargo", type=Path, default=Path(shutil.which("cargo")))
+    parser.add_argument("--metrics", action="store_true")
     parser.add_argument("--service", type=Path)
     parser.add_argument("--providers", default="off")
     parser.add_argument("--jobs", type=int, default=1)
@@ -233,7 +302,7 @@ def main(argv=None):
         randomizer.shuffle(modes)
         samples.extend(sample(args, mode) for mode in modes)
     result = dict(cargo=sha256(args.cargo), service=sha256(args.service) if args.service else None,
-                  options=vars(args), samples=samples)
+                  options=vars(args), summary=summary(samples), samples=samples)
     args.output.write_text(json.dumps(result, indent=2, default=str) + "\n")
     return 0
 

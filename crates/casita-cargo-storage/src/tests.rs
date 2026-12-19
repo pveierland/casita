@@ -359,3 +359,16 @@ async fn publication_survives_lost_reply() {
     );
     assert_eq!(fs::read(&path).unwrap(), b"two");
 }
+
+#[tokio::test]
+async fn metrics_are_per_call() {
+    let repo = private();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let service = open(repo.path()).await.with_metrics(log.reopen().unwrap());
+    negotiate(&service).await;
+    let rows = fs::read_to_string(log.path()).unwrap();
+    let row: serde_json::Value = serde_json::from_str(&rows).unwrap();
+    assert_eq!(row["method"], "GetCapabilities");
+    assert_eq!(row["outcome"], "capabilities");
+    assert_eq!(row["bytes"], 0);
+}
