@@ -307,3 +307,73 @@ async fn reuse_rechecks_independent_writers_and_eviction() {
     assert!(repository.remove_root(&name, &target).await.unwrap());
     assert!(reads.get(key).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn partial_ingest_and_pressure_preserve_the_last_commit() {
+    use tokio::io::AsyncWriteExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    for repo in [
+        Repository::memory().unwrap(),
+        Repository::local(&path).await.unwrap(),
+    ] {
+        let cache = Cache::open(repo.clone()).await.unwrap();
+        let key = CacheKey::Index(INDEX);
+        assert_eq!(
+            replace(&cache, None, b"old").await,
+            CachePublication::Stored
+        );
+        let token = version(&cache).await;
+        let (mut sender, mut stream) = tokio::io::duplex(1);
+        // Sending the second byte requires the writer to have consumed
+        // the first. Keep the stream open until the old binding is read.
+        let upload = tokio::spawn({
+            let cache = cache.clone();
+            async move { cache.put_if(INDEX, Some(token), 3, &mut stream).await }
+        });
+        sender.write_all(b"ne").await.unwrap();
+        assert_eq!(contents(&cache, key).await, b"old");
+        drop(sender);
+        assert!(upload.await.unwrap().is_err());
+        assert_eq!(version(&cache).await, token);
+
+        let plan = cache.plan_eviction(0, 1).await.unwrap();
+        assert_eq!(
+            replace(&cache, Some(token), b"new").await,
+            CachePublication::Stored
+        );
+        assert_eq!(plan.apply().await.unwrap(), 0);
+        assert_eq!(contents(&cache, key).await, b"new");
+        let mut protected = cache.get(key).await.unwrap().unwrap();
+        assert_eq!(
+            cache
+                .plan_eviction(0, 1)
+                .await
+                .unwrap()
+                .apply()
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(cache.get(key).await.unwrap().is_none());
+        repo.collect().await.unwrap();
+        let mut bytes = Vec::new();
+        protected.reader.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"new");
+        drop(protected);
+        repo.collect().await.unwrap();
+        assert_eq!(cache.occupancy().await.unwrap().entries, 0);
+        assert_eq!(
+            replace(&cache, None, b"replayed").await,
+            CachePublication::Stored
+        );
+    }
+    let reopened = Cache::open(Repository::local(&path).await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        contents(&reopened, CacheKey::Index(INDEX)).await,
+        b"replayed"
+    );
+}

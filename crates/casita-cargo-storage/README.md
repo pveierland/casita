@@ -93,3 +93,21 @@ Operations may commit partial progress and are safe to repeat.
 For request outcomes use the optional private metrics file. Count missing,
 conflict and error outcomes separately. The metrics include opaque keys
 and should be protected as sensitive operational data.
+
+### Repository coverage
+
+The service opens a persistent local repository. The library also supports
+ephemeral memory repositories. Both require checked application records,
+including identity, retention and index versions. A remote S3 WAL repository
+does not implement those records, so opening a cache there returns
+`Unsupported`. No publications are redirected to a different backend.
+
+Run the supported backend matrix and the isolated remote rejection test with
+
+```console
+cargo test -p casita --lib cache::tests::partial_ingest_and_pressure
+cargo test -p casita --features s3 --lib cache_requires_application_records
+```
+
+The second command uses the remote metadata implementation with an in-memory
+object store. It makes no claim about network throughput or availability.

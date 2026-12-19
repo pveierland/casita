@@ -146,7 +146,9 @@ impl crate::BlobGc for PausedRemoteDeletion {
         pins: Arc<dyn crate::metadata::PinStore>,
         owned_claims: std::collections::BTreeSet<crate::metadata::PinToken>,
     ) -> Result<usize, crate::error::Error> {
-        self.inner.delete_chunks_pinned(ids, pins, owned_claims).await
+        self.inner
+            .delete_chunks_pinned(ids, pins, owned_claims)
+            .await
     }
     async fn finish_deletions_pinned(
         &self,
@@ -623,7 +625,16 @@ async fn remote_catalog_maintenance_retains_admission_through_publish_or_discard
             .payload_catalog()
             .unwrap()
             .to_vec();
-        ChunkedBlobStore::packed_with_catalog(objects, Path::from("payloads"), 1024, crate::PackOptions { target_size: u64::MAX, cache_capacity: 0 }, &catalog)
+        ChunkedBlobStore::packed_with_catalog(
+            objects,
+            Path::from("payloads"),
+            1024,
+            crate::PackOptions {
+                target_size: u64::MAX,
+                cache_capacity: 0,
+            },
+            &catalog,
+        )
         .await
         .unwrap()
     }
@@ -832,4 +843,24 @@ async fn remote_coordination_gc_cancellation_releases_ownership_after_io() {
             .deletions
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn cache_requires_application_records_on_shared_storage() {
+    // Exercise the actual remote WAL profile against an isolated object
+    // store. No credentials or network are needed for this negative case.
+    let storage = Arc::new(object_store::memory::InMemory::new());
+    for writer in ["initial", "reopened"] {
+        let inner = rustfs_repository(storage.clone(), "cache-profile", writer).await;
+        let repo = crate::Repository {
+            inner: inner.into_builtin(),
+        };
+        let before = repo.roots().await.unwrap();
+        let Err(error) = crate::Cache::open(repo.clone()).await else {
+            panic!("remote profile unexpectedly accepted application records");
+        };
+        assert_eq!(error.kind(), crate::ErrorKind::Unsupported);
+        assert_eq!(repo.roots().await.unwrap(), before);
+        repo.flush().await.unwrap();
+    }
 }
