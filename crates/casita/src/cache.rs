@@ -3,6 +3,7 @@
 mod observations;
 mod occupancy;
 mod pressure;
+mod recovery;
 pub use pressure::CacheEviction;
 pub(crate) mod timings;
 use crate::RootRetention;
