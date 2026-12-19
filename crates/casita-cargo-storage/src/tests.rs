@@ -27,7 +27,8 @@ async fn call(
 
 #[tokio::test]
 async fn framing() {
-    let service = Service;
+    let root = tempfile::tempdir().unwrap();
+    let service = open(root.path()).await;
     let path = "cargo.storage.v1.StorageService/Get";
     for method in ["GetCapabilities", "Get", "Put", "PutIf"] {
         let response = call(
@@ -62,5 +63,94 @@ async fn framing() {
                 .await
                 .starts_with(format!("HTTP/1.1 {status}").as_bytes())
         );
+    }
+}
+
+async fn open(path: &std::path::Path) -> Service {
+    let repo = casita::Repository::local(path).await.unwrap();
+    Service::new(Cache::open(repo).await.unwrap())
+}
+
+async fn rpc(service: &Service, method: &str, message: impl Message, status: u16) -> Vec<u8> {
+    let response = call(
+        service,
+        &format!("cargo.storage.v1.StorageService/{method}"),
+        &message.encode_to_vec(),
+        "1",
+        "application/proto",
+        200,
+    )
+    .await;
+    assert!(
+        response.starts_with(format!("HTTP/1.1 {status}").as_bytes()),
+        "{:?}",
+        String::from_utf8_lossy(&response)
+    );
+    let start = response
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    if status == 200 {
+        assert!(
+            String::from_utf8_lossy(&response[..start])
+                .to_lowercase()
+                .contains("content-type: application/proto")
+        );
+    }
+    response[start..].to_owned()
+}
+
+async fn negotiate(service: &Service) -> Capabilities {
+    let body = rpc(
+        service,
+        "GetCapabilities",
+        Offer {
+            max_message_bytes: 512,
+            max_token_bytes: 1024,
+        },
+        200,
+    )
+    .await;
+    Capabilities::decode(body.as_slice()).unwrap()
+}
+
+#[tokio::test]
+async fn binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let service = open(&path).await;
+    let agreement = negotiate(&service).await;
+    assert_eq!(agreement.service, "cargo.storage.v1.StorageService");
+    assert_eq!(agreement.access(), Access::ReadOnly);
+    assert_eq!(agreement.max_message_bytes, 512);
+    assert_eq!(agreement.max_token_bytes, 64);
+    assert_eq!(negotiate(&service).await, agreement);
+    for offer in [
+        Offer {
+            max_message_bytes: 255,
+            max_token_bytes: 64,
+        },
+        Offer {
+            max_message_bytes: 256,
+            max_token_bytes: 63,
+        },
+    ] {
+        rpc(&service, "GetCapabilities", offer, 400).await;
+    }
+    let request = Transfer {
+        repository: agreement.repository.clone(),
+        ..Default::default()
+    };
+    for method in ["Put", "PutIf"] {
+        rpc(&service, method, request.clone(), 403).await;
+    }
+    drop(service);
+    std::fs::rename(&path, dir.path().join("old")).unwrap();
+    let service = open(&path).await;
+    assert_ne!(negotiate(&service).await.repository, agreement.repository);
+    for method in ["Get", "Put", "PutIf"] {
+        let reply = rpc(&service, method, request.clone(), 400).await;
+        assert_eq!(reply, br#"{"code":"failed_precondition"}"#);
     }
 }

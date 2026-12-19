@@ -7,6 +7,7 @@ mod generation;
 mod wire;
 
 use bytes::Bytes;
+use casita::Cache;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Method, Request, Response, Version, body::Incoming, server::conn::http1, service::service_fn,
@@ -15,16 +16,20 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use prost::Message;
 use std::{convert::Infallible, time::Duration};
 use tokio::{net::UnixStream, time::timeout};
-use wire::{Offer, Transfer};
+use wire::{Access, Capabilities, Offer, Transfer};
 
 const MAX_FRAME: usize = 65536;
 const MAX_MS: u64 = 200;
 
 #[derive(Clone)]
-pub struct Service;
+pub struct Service {
+    cache: Cache,
+}
 
 enum Error {
     Invalid,
+    RepositoryMismatch,
+    PermissionDenied,
     Unimplemented,
     TooLarge,
     Deadline,
@@ -37,6 +42,8 @@ type Reply = Response<Full<Bytes>>;
 impl Error {
     fn response(self) -> Reply {
         let (status, code) = match self {
+            Self::RepositoryMismatch => (400, "failed_precondition"),
+            Self::PermissionDenied => (403, "permission_denied"),
             Self::Invalid => (400, "invalid_argument"),
             Self::Unimplemented => (404, "unimplemented"),
             Self::TooLarge => (429, "resource_exhausted"),
@@ -142,11 +149,38 @@ impl Service {
         .map_err(|_| Error::Deadline)?
     }
 
-    fn capabilities(&self, _offer: Offer) -> Result<Vec<u8>, Error> {
-        Err(Error::Unimplemented)
+    pub fn new(cache: Cache) -> Self {
+        Self { cache }
     }
-    async fn transfer(&self, _operation: Operation, _request: Transfer) -> Result<Vec<u8>, Error> {
-        Err(Error::Unimplemented)
+
+    fn repository(&self) -> String {
+        blake3::Hash::from_bytes(*self.cache.id())
+            .to_hex()
+            .to_string()
+    }
+
+    fn capabilities(&self, offer: Offer) -> Result<Vec<u8>, Error> {
+        if offer.max_message_bytes < 256 || offer.max_token_bytes < 64 {
+            return Err(Error::Invalid);
+        }
+        Ok(Capabilities {
+            service: "cargo.storage.v1.StorageService".into(),
+            repository: self.repository(),
+            max_message_bytes: offer.max_message_bytes.min(MAX_FRAME as u32),
+            max_token_bytes: 64,
+            access: Access::ReadOnly.into(),
+        }
+        .encode_to_vec())
+    }
+
+    async fn transfer(&self, operation: Operation, request: Transfer) -> Result<Vec<u8>, Error> {
+        if request.repository != self.repository() {
+            return Err(Error::RepositoryMismatch);
+        }
+        match operation {
+            Operation::Get => Err(Error::Unimplemented),
+            Operation::Put | Operation::PutIf => Err(Error::PermissionDenied),
+        }
     }
 }
 

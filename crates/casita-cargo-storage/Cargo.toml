@@ -7,6 +7,8 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+casita = { path = "../casita", default-features = false, features = ["native"] }
+blake3 = "1.8"
 bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
