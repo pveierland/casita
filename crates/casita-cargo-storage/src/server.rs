@@ -1,8 +1,12 @@
 use casita::{Cache, Repository};
 use casita_cargo_storage::Service;
 use clap::Parser;
-use std::{io, os::unix::fs::MetadataExt, path::PathBuf};
-use tokio::{net::UnixListener, task::JoinSet};
+use std::{os::unix::fs::MetadataExt, path::PathBuf};
+use tokio::{
+    net::UnixListener,
+    signal::unix::{SignalKind, signal},
+    task::JoinSet,
+};
 
 #[derive(Parser)]
 #[command(about = "Serve Cargo storage on a private Unix socket")]
@@ -10,7 +14,7 @@ struct Options {
     #[arg(long)]
     repository: PathBuf,
     #[arg(long)]
-    endpoint: PathBuf,
+    endpoint: Option<PathBuf>,
     /// Restrict clients to reads.
     #[arg(long)]
     read_only: bool,
@@ -19,7 +23,10 @@ struct Options {
 #[tokio::main(worker_threads = 4)]
 pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse();
-    let endpoint = options.endpoint;
+    let endpoint = options
+        .endpoint
+        .or_else(|| std::env::var_os("CARGO_STORAGE_ENDPOINT").map(PathBuf::from))
+        .ok_or("supply --endpoint or CARGO_STORAGE_ENDPOINT")?;
     let parent = endpoint.parent().ok_or("invalid socket path")?;
     let meta = parent.metadata()?;
     if !options.repository.is_absolute()
@@ -35,21 +42,51 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Service::writable(cache)
     };
-    let listener = UnixListener::bind(&endpoint)?;
-    serve(listener, service).await?;
-    Ok(())
-}
 
-async fn serve(listener: UnixListener, service: Service) -> io::Result<()> {
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let listener = UnixListener::bind(&endpoint)?;
+    let socket = BoundSocket {
+        meta: endpoint.symlink_metadata()?,
+        endpoint,
+    };
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-        Some(_)=tasks.join_next()=>{},
-        accepted=listener.accept(),if tasks.len()<128=>{
-        let (stream,_)=accepted?;
-        let service=service.clone();
-        tasks.spawn(async move{let _=service.serve_connection(stream).await;});
+            _ = term.recv() => break,
+            _ = interrupt.recv() => break,
+            Some(_) = tasks.join_next() => {},
+            accepted = listener.accept(), if tasks.len()<128 => {
+                let (stream,_) = accepted?;
+                let service = service.clone();
+                tasks.spawn(async move { let _ = service.serve_connection(stream).await; });
+            }
         }
+    }
+    drop(socket);
+    drop(listener);
+    // Give active transfers one operation budget. Idle keep-alive peers
+    // must not hold shutdown open indefinitely.
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(200), async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await;
+    tasks.shutdown().await;
+    Ok(())
+}
+
+struct BoundSocket {
+    endpoint: PathBuf,
+    meta: std::fs::Metadata,
+}
+
+impl Drop for BoundSocket {
+    fn drop(&mut self) {
+        if let Ok(meta) = self.endpoint.symlink_metadata()
+            && meta.dev() == self.meta.dev()
+            && meta.ino() == self.meta.ino()
+        {
+            let _ = std::fs::remove_file(&self.endpoint);
         }
     }
 }

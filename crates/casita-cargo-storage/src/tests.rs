@@ -163,7 +163,7 @@ use std::{
 fn private() -> tempfile::TempDir {
     tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
         .unwrap()
 }
 
@@ -261,6 +261,44 @@ async fn immutable() {
     assert_eq!(fs::read(path).unwrap().len(), 0);
     for kind in ["bad/", "object/ABC", "index/../"] {
         assert!(parse_key(kind).is_err());
+    }
+}
+
+#[tokio::test]
+async fn reject_unsafe_or_oversized_uploads_before_reading() {
+    let root = private();
+    let service = Service::writable(open(root.path()).await.cache);
+    let temp = private();
+    let dir = temp.path();
+    let path = dir.join("data");
+    let link = root.path().join("alias");
+    symlink(dir.parent().unwrap(), &link).unwrap();
+    assert!(Staging::open(link.join(dir.file_name().unwrap()).to_str().unwrap()).is_err());
+    #[cfg(target_os = "linux")]
+    {
+        rustix::fs::mkfifoat(rustix::fs::CWD, &path, rustix::fs::Mode::RUSR).unwrap();
+        assert!(
+            Staging::open(dir.to_str().unwrap())
+                .unwrap()
+                .upload(1)
+                .is_err()
+        );
+        fs::remove_file(&path).unwrap();
+    }
+    let data = fs::File::create(&path).unwrap();
+    for (kind, method, limit) in [
+        ("object", "Put", 1_u64 << 31),
+        ("manifest", "Put", 1 << 24),
+        ("index", "PutIf", 1 << 22),
+    ] {
+        data.set_len(limit + 1).unwrap();
+        let request = Transfer {
+            repository: service.repository(),
+            key: format!("{kind}/{}", hex([7; 32])),
+            staging: dir.to_str().unwrap().into(),
+            expected_token: None,
+        };
+        rpc(&service, method, request, 400).await;
     }
 }
 

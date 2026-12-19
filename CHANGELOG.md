@@ -13,6 +13,11 @@ and will use [Semantic Versioning](https://semver.org/) for tagged releases.
 
 ### Added
 
+- The Unix-only `casita-cargo-storage` executable serves the experimental
+  Cargo storage protocol in a trusted private socket directory. It supports
+  foreground operation, read-only clients, and explicitly configured startup
+  on Linux. See [deployment and protocol details](crates/casita-cargo-storage/README.md).
+
 - The experimental Rust API adds `MutationSession::stage_linked` to stage a
   `casita.linked.v1` object from a set of required links and an opaque body.
   Applications can publish it under a local root to retain several objects

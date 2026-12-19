@@ -16,7 +16,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 prost = "0.14"
-tokio = { version = "1", features = ["fs", "io-util", "net", "macros", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "net", "macros", "rt-multi-thread", "signal", "time"] }
 
 [dev-dependencies]
 prost-build = "=0.14.6"
