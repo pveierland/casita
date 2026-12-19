@@ -31,6 +31,8 @@ const MAX_MS: u64 = 200;
 #[derive(Clone)]
 pub struct Service {
     cache: Cache,
+    uploads: Arc<tokio::sync::Semaphore>,
+    downloads: Arc<tokio::sync::Semaphore>,
     publications: Arc<publication::Queue>,
     access: Access,
     metrics: Option<Arc<File>>,
@@ -180,6 +182,8 @@ impl Service {
         Self {
             cache: cache.with_read_reuse(),
             publications: Arc::default(),
+            uploads: Arc::new(tokio::sync::Semaphore::new(16)),
+            downloads: Arc::new(tokio::sync::Semaphore::new(16)),
             metrics: None,
             access: Access::ReadOnly,
         }
@@ -189,6 +193,8 @@ impl Service {
         Self {
             cache: cache.with_read_reuse(),
             publications: Arc::default(),
+            uploads: Arc::new(tokio::sync::Semaphore::new(16)),
+            downloads: Arc::new(tokio::sync::Semaphore::new(16)),
             metrics: None,
             access: Access::ReadWrite,
         }
@@ -242,6 +248,13 @@ impl Service {
         };
         metrics::key(&request.key);
         let start = Instant::now();
+        // Admit before opening either staging descriptor. Keep independent
+        // capacity for reads while publication is waiting on durable storage.
+        let permits = match operation {
+            Operation::Get => &self.downloads,
+            Operation::Put | Operation::PutIf => &self.uploads,
+        };
+        let _permit = permits.acquire().await.map_err(|_| Error::Backend)?;
         let dir = Staging::open(&request.staging)?;
         match operation {
             Operation::Get => {

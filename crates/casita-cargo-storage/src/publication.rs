@@ -57,9 +57,15 @@ impl Queue {
     }
 
     async fn publish(cache: &Cache, batch: Vec<Pending>) {
-        let uploads: Vec<_> = batch.iter().map(|p| (p.key, p.bytes.as_ref())).collect();
-        // Even a single captured upload can use the verified slice writer.
-        // Avoid feeding it through another streaming scratch buffer.
+        // Only coalesce requests collected before this operation starts.
+        // Exact byte equality binds every caller to the verified input.
+        let mut uploads = Vec::new();
+        for request in &batch {
+            let upload = (request.key, request.bytes.as_ref());
+            if !uploads.contains(&upload) {
+                uploads.push(upload);
+            }
+        }
         if cache.put_group(&uploads).await.is_ok() {
             for pending in batch {
                 let _ = pending.committed.send(());
@@ -79,5 +85,64 @@ impl Queue {
             }
         }
         batch
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_waiter_cannot_cancel_another_upload() {
+        let cache = Cache::open(casita::Repository::memory().unwrap())
+            .await
+            .unwrap();
+        let queue = Queue::default();
+        let key = CacheKey::Object(blake3::hash(b"abc").into());
+        let leader = queue.leader.lock().await;
+        let mut first = Box::pin(queue.put(&cache, key, b"abc".to_vec()));
+        let mut next = Box::pin(queue.put(&cache, key, b"abc".to_vec()));
+        tokio::select! {
+            biased;
+            _ = &mut first => panic!(),
+            _ = &mut next => panic!(),
+            _ = std::future::ready(()) => {}
+        }
+        drop(first);
+        drop(leader);
+        next.await.unwrap();
+        assert!(cache.get(key).await.unwrap().is_some());
+        let (a, b) = tokio::join!(
+            queue.put(&cache, key, b"bad".to_vec()),
+            queue.put(&cache, key, b"abc".to_vec())
+        );
+        assert!(a.is_err());
+        b.unwrap();
+    }
+
+    #[tokio::test]
+    async fn identical_waiters_share_one_commit() {
+        let cache = Cache::open(casita::Repository::memory().unwrap())
+            .await
+            .unwrap();
+        let key = CacheKey::Object(blake3::hash(b"abc").into());
+        let (requests, replies): (Vec<_>, Vec<_>) = (0..GROUP)
+            .map(|_| {
+                let (committed, reply) = oneshot::channel();
+                (
+                    Pending {
+                        key,
+                        bytes: bytes::Bytes::from_static(b"abc"),
+                        committed,
+                    },
+                    reply,
+                )
+            })
+            .unzip();
+        let (_, cost) = casita::CacheTimings::measure(Queue::publish(&cache, requests)).await;
+        assert_eq!(cost.commits, 1);
+        for reply in replies {
+            reply.await.unwrap();
+        }
     }
 }

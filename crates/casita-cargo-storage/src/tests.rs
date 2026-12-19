@@ -372,3 +372,25 @@ async fn metrics_are_per_call() {
     assert_eq!(row["outcome"], "capabilities");
     assert_eq!(row["bytes"], 0);
 }
+
+#[tokio::test]
+async fn busy_uploads_leave_room_for_downloads() {
+    let cache = Cache::open(casita::Repository::memory().unwrap())
+        .await
+        .unwrap();
+    let service = Service::writable(cache);
+    let _busy = service.uploads.acquire_many(16).await.unwrap();
+    let dir = private();
+    let request = Transfer {
+        repository: service.repository(),
+        key: format!("object/{}", hex([42; 32])),
+        staging: dir.path().to_str().unwrap().into(),
+        expected_token: None,
+    };
+    let mut waiting = Box::pin(service.stage(Operation::Put, request.clone()));
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("opened staging before admission"),
+        result = service.stage(Operation::Get,request) => assert_eq!(result.unwrap().status(),Status::Missing),
+    }
+}
