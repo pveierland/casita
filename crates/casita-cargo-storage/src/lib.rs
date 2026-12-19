@@ -4,7 +4,11 @@
 
 #[cfg(test)]
 mod generation;
+mod staging;
 mod wire;
+use casita::CacheKey;
+use staging::Staging;
+use wire::{Status, TransferResult};
 
 use bytes::Bytes;
 use casita::Cache;
@@ -26,7 +30,9 @@ pub struct Service {
     cache: Cache,
 }
 
+#[derive(Debug)]
 enum Error {
+    Backend,
     Invalid,
     RepositoryMismatch,
     PermissionDenied,
@@ -44,6 +50,7 @@ impl Error {
         let (status, code) = match self {
             Self::RepositoryMismatch => (400, "failed_precondition"),
             Self::PermissionDenied => (403, "permission_denied"),
+            Self::Backend => (500, "internal"),
             Self::Invalid => (400, "invalid_argument"),
             Self::Unimplemented => (404, "unimplemented"),
             Self::TooLarge => (429, "resource_exhausted"),
@@ -154,9 +161,7 @@ impl Service {
     }
 
     fn repository(&self) -> String {
-        blake3::Hash::from_bytes(*self.cache.id())
-            .to_hex()
-            .to_string()
+        hex(*self.cache.id())
     }
 
     fn capabilities(&self, offer: Offer) -> Result<Vec<u8>, Error> {
@@ -177,10 +182,103 @@ impl Service {
         if request.repository != self.repository() {
             return Err(Error::RepositoryMismatch);
         }
-        match operation {
-            Operation::Get => Err(Error::Unimplemented),
-            Operation::Put | Operation::PutIf => Err(Error::PermissionDenied),
+
+        if !matches!(operation, Operation::Get) {
+            return Err(Error::PermissionDenied);
         }
+        self.stage(operation, request)
+            .await
+            .map(|result| result.encode_to_vec())
+    }
+
+    async fn stage(
+        &self,
+        operation: Operation,
+        request: Transfer,
+    ) -> Result<TransferResult, Error> {
+        if request.expected_token.is_some() {
+            return Err(Error::Invalid);
+        }
+        let key = parse_key(&request.key)?;
+        let limit = match key {
+            CacheKey::Object(_) => 1 << 31,
+            CacheKey::Manifest(_) => 1 << 24,
+            CacheKey::Index(_) => 1 << 22,
+        };
+        let dir = Staging::open(&request.staging)?;
+        match operation {
+            Operation::Get => {
+                dir.check_empty()?;
+                let Some(mut hit) = self.cache.get(key).await? else {
+                    return Ok(result(Status::Missing));
+                };
+                if hit.size > limit {
+                    return Err(Error::Backend);
+                }
+                let mut download = dir.download()?;
+                let copied = tokio::io::copy(&mut hit.reader, &mut download.file).await?;
+                if copied != hit.size {
+                    return Err(Error::Backend);
+                }
+                download.finish();
+                Ok(TransferResult {
+                    size: Some(hit.size),
+                    token: hit.version.map(hex),
+                    ..result(Status::Present)
+                })
+            }
+            Operation::Put if !matches!(key, CacheKey::Index(_)) => {
+                let mut upload = dir.upload(limit)?;
+                self.cache.put(key, upload.size, &mut upload.file).await?;
+                Ok(result(Status::Stored))
+            }
+            _ => Err(Error::Invalid),
+        }
+    }
+}
+
+fn result(status: Status) -> TransferResult {
+    TransferResult {
+        status: status.into(),
+        ..Default::default()
+    }
+}
+
+fn hex(value: [u8; 32]) -> String {
+    blake3::Hash::from_bytes(value).to_hex().to_string()
+}
+
+fn digest(value: &str) -> Result<[u8; 32], Error> {
+    if value.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(Error::Invalid);
+    }
+    blake3::Hash::from_hex(value)
+        .map(|h| *h.as_bytes())
+        .map_err(|_| Error::Invalid)
+}
+
+fn parse_key(value: &str) -> Result<CacheKey, Error> {
+    let (kind, value) = value.split_once('/').ok_or(Error::Invalid)?;
+    let hash = digest(value)?;
+    match kind {
+        "object" => Ok(CacheKey::Object(hash)),
+        "manifest" => Ok(CacheKey::Manifest(hash)),
+        "index" => Ok(CacheKey::Index(hash)),
+        _ => Err(Error::Invalid),
+    }
+}
+
+impl From<casita::Error> for Error {
+    fn from(error: casita::Error) -> Self {
+        match error.kind() {
+            casita::ErrorKind::InvalidInput => Self::Invalid,
+            _ => Self::Backend,
+        }
+    }
+}
+impl From<std::io::Error> for Error {
+    fn from(_: std::io::Error) -> Self {
+        Self::Backend
     }
 }
 

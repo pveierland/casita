@@ -154,3 +154,112 @@ async fn binding() {
         assert_eq!(reply, br#"{"code":"failed_precondition"}"#);
     }
 }
+
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+};
+
+fn private() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn staging_checks() {
+    let temp = private();
+    let root = temp.path().to_str().unwrap();
+    let path = temp.path().join("data");
+    let dir = Staging::open(root).unwrap();
+    assert!(dir.upload(1).is_err());
+    for invalid in [
+        "relative",
+        "/../tmp",
+        "/./tmp",
+        &format!("{root}//"),
+        &format!("{root}/."),
+    ] {
+        assert!(Staging::open(invalid).is_err());
+    }
+    let link = temp.path().join("link");
+    symlink(root, &link).unwrap();
+    assert!(Staging::open(link.to_str().unwrap()).is_err());
+    fs::write(&path, b"a").unwrap();
+    assert!(dir.upload(1).is_err());
+    fs::remove_file(link).unwrap();
+    assert!(dir.upload(0).is_err());
+    assert!(dir.upload(1).is_ok());
+    assert!(dir.download().is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"a");
+    fs::remove_file(&path).unwrap();
+    symlink("/dev/null", &path).unwrap();
+    assert!(dir.upload(1).is_err());
+    fs::remove_file(&path).unwrap();
+    let socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert!(dir.upload(1).is_err());
+    drop(socket);
+    fs::remove_file(&path).unwrap();
+    let interrupted = async {
+        let mut download = dir.download().unwrap();
+        download.file.write_all(b"unfinished").await.unwrap();
+        std::future::pending::<()>().await;
+    };
+    assert!(
+        timeout(Duration::from_millis(10), interrupted)
+            .await
+            .is_err()
+    );
+    assert!(!path.exists());
+    fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(Staging::open(root).is_err());
+}
+
+#[tokio::test]
+async fn immutable() {
+    let repo = private();
+    let service = open(repo.path()).await;
+    let temp = private();
+    let path = temp.path().join("data");
+    let request = Transfer {
+        repository: service.repository(),
+        key: format!("object/{}", blake3::hash(b"")),
+        staging: temp.path().to_str().unwrap().into(),
+        expected_token: None,
+    };
+    let missing = rpc(&service, "Get", request.clone(), 200).await;
+    assert_eq!(
+        TransferResult::decode(missing.as_slice()).unwrap(),
+        result(Status::Missing)
+    );
+    assert!(!path.exists());
+    fs::write(&path, b"x").unwrap();
+    assert!(
+        service
+            .stage(Operation::Put, request.clone())
+            .await
+            .is_err()
+    );
+    fs::write(&path, b"").unwrap();
+    assert_eq!(
+        service
+            .stage(Operation::Put, request.clone())
+            .await
+            .unwrap(),
+        result(Status::Stored)
+    );
+    fs::remove_file(&path).unwrap();
+    let present = rpc(&service, "Get", request, 200).await;
+    assert_eq!(
+        TransferResult::decode(present.as_slice()).unwrap(),
+        TransferResult {
+            size: Some(0),
+            ..result(Status::Present)
+        }
+    );
+    assert_eq!(fs::read(path).unwrap().len(), 0);
+    for kind in ["bad/", "object/ABC", "index/../"] {
+        assert!(parse_key(kind).is_err());
+    }
+}
