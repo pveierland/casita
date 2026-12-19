@@ -66,7 +66,7 @@ impl Queue {
                 .map_err(Error::from);
             let pending = batch.into_iter().next().unwrap();
             let _ = pending.committed.send(result);
-        } else if cache.put_new(&uploads).await.is_ok() {
+        } else if cache.put_group(&uploads).await.is_ok() {
             for pending in batch {
                 let _ = pending.committed.send(Ok(()));
             }

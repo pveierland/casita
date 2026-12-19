@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 /// Elapsed time within repository operations. Includes backend waits.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct CacheTimings {
+    /// Fully authenticated duplicates that skipped staging.
+    pub reused: u64,
     /// Metadata commit attempts (counted once on the group leader).
     pub commits: u64,
     /// Stale publication retries.

@@ -175,6 +175,30 @@ impl Cache {
         }))
     }
 
+    /// Reuse verified winners and publish the remaining distinct immutable
+    /// keys together. A failed check leaves every new key unpublished.
+    pub async fn put_group(&self, uploads: &[(CacheKey, &[u8])]) -> Result<(), Error> {
+        let metadata = self.repository.metadata_reader().await?;
+        let mut fresh = Vec::new();
+        for &(key, bytes) in uploads {
+            let digest = key.digest()?;
+            if metadata.root(&self.root_name(key)).await?.is_some()
+                && self.winner(key, bytes.len() as u64).await?
+            {
+                if blake3::hash(bytes).as_bytes() != &digest {
+                    return Err(invalid("cache payload digest mismatch"));
+                }
+                if let Some(record) = timings::current() {
+                    record.lock().unwrap().reused += 1;
+                }
+            } else {
+                fresh.push((key, bytes));
+            }
+        }
+        drop(metadata);
+        self.put_new(&fresh).await
+    }
+
     /// Atomically publish a batch of distinct absent immutable keys. A failed
     /// check rejects the entire batch, so callers can retry independently.
     pub async fn put_new(&self, uploads: &[(CacheKey, &[u8])]) -> Result<(), Error> {
@@ -213,6 +237,25 @@ impl Cache {
         Ok(())
     }
 
+    // The winning reference must still open under collection protection.
+    // Never trust a digest-shaped name or a matching metadata record alone.
+    async fn winner(&self, key: CacheKey, size: u64) -> Result<bool, Error> {
+        let Some(mut hit) = self.get(key).await? else {
+            return Ok(false);
+        };
+        if hit.size != size {
+            return Err(invalid("cache payload size mismatch"));
+        }
+        if tokio::io::copy(&mut hit.reader, &mut tokio::io::sink())
+            .await
+            .map_err(|_| corrupt("damaged cache winner"))?
+            != size
+        {
+            return Err(corrupt("truncated cache winner"));
+        }
+        Ok(true)
+    }
+
     /// Publish an immutable object or manifest after checking the entire upload.
     /// Even a duplicate upload must supply valid bytes.
     pub async fn put(
@@ -223,6 +266,30 @@ impl Cache {
     ) -> Result<(), Error> {
         let digest = key.digest()?;
         let name = self.root_name(key);
+        if self.repository.root(&name).await?.is_some() && self.winner(key, size).await? {
+            let mut hash = blake3::Hasher::new();
+            let mut input = reader.take(size.saturating_add(1));
+            let mut buffer = vec![0; 64 * 1024];
+            let mut observed = 0u64;
+            loop {
+                let n = input
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|_| invalid("cannot read cache upload"))?;
+                if n == 0 {
+                    break;
+                }
+                observed += n as u64;
+                hash.update(&buffer[..n]);
+            }
+            if observed != size || hash.finalize().as_bytes() != &digest {
+                return Err(invalid("cache payload size or digest mismatch"));
+            }
+            if let Some(record) = timings::current() {
+                record.lock().unwrap().reused += 1;
+            }
+            return Ok(());
+        }
         let session = self.repository.inner.mutation_session().await.app()?;
         let timings = timings::current();
         let payload = timings::timer(&timings, |t| &mut t.payload);
@@ -255,7 +322,7 @@ impl Cache {
         {
             Ok(_) => Ok(()),
             Err(RepositoryError::Metadata(MetadataError::CheckFailed { .. })) => {
-                if self.repository.root(&name).await?.as_ref() == Some(&target) {
+                if self.winner(key, size).await? {
                     Ok(())
                 } else {
                     Err(Error::classified(

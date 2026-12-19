@@ -255,3 +255,33 @@ async fn grouped_publication_is_all_or_nothing() {
     assert_eq!(contents(&cache, a).await, b"a");
     assert_eq!(contents(&cache, b).await, b"b");
 }
+
+#[tokio::test]
+async fn duplicates_skip_mutation_but_verify_input() {
+    let cache = Cache::open(Repository::memory().unwrap()).await.unwrap();
+    let key = CacheKey::Object(blake3::hash(b"ok").into());
+    cache.put(key, 2, &mut &b"ok"[..]).await.unwrap();
+    let (result, stats) = timings::CacheTimings::measure(cache.put(key, 2, &mut &b"ok"[..])).await;
+    result.unwrap();
+    assert_eq!(stats.reused, 1);
+    assert_eq!(stats.commits, 0);
+    for input in [b"x".as_slice(), b"xx", b"ok!"] {
+        assert!(cache.put(key, 2, &mut &input[..]).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn mixed_group_checks_old_input_before_publishing_new_keys() {
+    let cache = Cache::open(Repository::memory().unwrap()).await.unwrap();
+    let old = CacheKey::Object(blake3::hash(b"a").into());
+    let new = CacheKey::Manifest(blake3::hash(b"b").into());
+    cache.put(old, 1, &mut &b"a"[..]).await.unwrap();
+    assert!(cache.put_group(&[(new, b"b"), (old, b"x")]).await.is_err());
+    assert!(cache.get(new).await.unwrap().is_none());
+    let uploads: &[(CacheKey, &[u8])] = &[(old, b"a"), (new, b"b")];
+    let (result, stats) = timings::CacheTimings::measure(cache.put_group(uploads)).await;
+    result.unwrap();
+    assert_eq!(stats.reused, 1);
+    assert_eq!(stats.commits, 1);
+    assert_eq!(contents(&cache, new).await, b"b");
+}
