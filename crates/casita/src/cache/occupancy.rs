@@ -1,5 +1,5 @@
 //! Count payloads, not filesystem allocation or compressed pack sizes.
-use super::{Cache, Error, corrupt};
+use super::{Cache, Error, corrupt, version_key};
 use crate::repository::root_policy::{last_use, policy_key};
 use std::collections::{HashMap, HashSet};
 
@@ -26,7 +26,8 @@ impl Cache {
 
     /// Account for aliases and for non-cache roots retaining the same
     /// payload. Other applications' evictable roots also block reclamation
-    /// but do not count as permanent sharing.
+    /// but do not count as permanent sharing. Validate live cache bindings
+    /// at this same revision before reporting their occupancy.
     pub async fn occupancy(&self) -> Result<CacheOccupancy, Error> {
         let reader = self.repository.metadata_reader().await?;
         let roots = reader.roots().await?;
@@ -36,20 +37,38 @@ impl Cache {
         let mut permanent = Vec::new();
         let mut other = Vec::new();
         for batch in roots.chunks(1024) {
+            let mut versions = Vec::new();
             let keys = batch
                 .iter()
                 .map(|r| policy_key(r.name()))
                 .collect::<Vec<_>>();
             for (root, policy) in batch.iter().zip(reader.get(&keys).await?) {
                 let target = root.target();
-                let owned = root.name().as_str().starts_with(&prefix);
-                if owned {
+                let owned = root.name().as_str().strip_prefix(&prefix);
+                if let Some(binding) = owned {
                     let record = reader
                         .object(target)
                         .await?
                         .ok_or_else(|| corrupt("missing cache payload"))?;
                     if !record.links().is_empty() {
                         return Err(corrupt("expected opaque cache payload"));
+                    }
+                    let (kind, name) = binding
+                        .split_once('/')
+                        .ok_or_else(|| corrupt("invalid cache binding"))?;
+                    let digest = blake3::Hash::from_hex(name)
+                        .map_err(|_| corrupt("invalid cache address"))?;
+                    if digest.to_hex().as_str() != name {
+                        return Err(corrupt("noncanonical cache address"));
+                    }
+                    match kind {
+                        "index" => versions.push(version_key(root.name())),
+                        "object" | "manifest" => {
+                            if record.payload().digest().as_bytes() != digest.as_bytes() {
+                                return Err(corrupt("cache root has the wrong digest"));
+                            }
+                        }
+                        _ => return Err(corrupt("invalid cache binding")),
                     }
                     let size = record.payload_size();
                     report.entries += 1;
@@ -61,9 +80,18 @@ impl Cache {
                 }
                 if policy.as_deref().and_then(last_use).is_none() {
                     permanent.push(target.clone());
-                } else if !owned {
+                } else if owned.is_none() {
                     other.push(target.clone());
                 }
+            }
+            if !versions.is_empty()
+                && reader
+                    .get(&versions)
+                    .await?
+                    .iter()
+                    .any(|token| token.as_ref().is_none_or(|value| value.len() != 32))
+            {
+                return Err(corrupt("missing or invalid cache index version"));
             }
         }
         report.unique_bytes = payloads.values().sum();
@@ -95,6 +123,36 @@ impl Cache {
 mod tests {
     use super::*;
     use crate::{CacheKey, Repository, RootName};
+
+    #[tokio::test]
+    async fn occupancy_rejects_missing_index_versions() {
+        let repo = Repository::memory().unwrap();
+        let cache = Cache::open(repo.clone()).await.unwrap();
+        let key = CacheKey::Index([42; 32]);
+        cache
+            .put_if([42; 32], None, 3, &mut &b"one"[..])
+            .await
+            .unwrap();
+        assert_eq!(cache.occupancy().await.unwrap().entries, 1);
+        let change = crate::MetadataChange::Delete {
+            key: version_key(&cache.root_name(key)),
+        };
+        repo.commit(Vec::new(), vec![change]).await.unwrap();
+        assert!(cache.get(key).await.is_err());
+        assert!(cache.occupancy().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn occupancy_rejects_wrong_immutable_bindings() {
+        let repo = Repository::memory().unwrap();
+        let cache = Cache::open(repo.clone()).await.unwrap();
+        let key = CacheKey::Object(blake3::hash(b"one").into());
+        cache.put(key, 3, &mut &b"one"[..]).await.unwrap();
+        let target = repo.root(&cache.root_name(key)).await.unwrap().unwrap();
+        let other = CacheKey::Manifest(blake3::hash(b"two").into());
+        repo.set_root(cache.root_name(other), target).await.unwrap();
+        assert!(cache.occupancy().await.is_err());
+    }
 
     #[tokio::test]
     async fn aliases_share_bytes_with_permanent_roots() {

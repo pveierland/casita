@@ -11,6 +11,8 @@ use tokio::{
 #[derive(Parser)]
 #[command(about = "Serve Cargo storage on a private Unix socket")]
 struct Options {
+    #[command(subcommand)]
+    admin: Option<crate::admin::Admin>,
     #[arg(long)]
     repository: PathBuf,
     #[arg(long)]
@@ -26,6 +28,12 @@ struct Options {
 #[tokio::main(worker_threads = 4)]
 pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse();
+    if let Some(admin) = options.admin {
+        if options.read_only || options.endpoint.is_some() || options.metrics.is_some() {
+            return Err("server flags cannot be combined with administration".into());
+        }
+        return admin.run(&options.repository).await;
+    }
     let endpoint = options
         .endpoint
         .or_else(|| std::env::var_os("CARGO_STORAGE_ENDPOINT").map(PathBuf::from))

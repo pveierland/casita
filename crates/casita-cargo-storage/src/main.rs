@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
+mod admin;
+#[cfg(unix)]
 mod server;
 
 #[cfg(unix)]

@@ -63,18 +63,8 @@ impl Cache {
     pub async fn open(repository: Repository) -> Result<Self, Error> {
         let key = metadata_key("identity");
         loop {
-            if let Some(value) = &repository.get(std::slice::from_ref(&key)).await?[0] {
-                let id = value.as_ref().try_into().map_err(|_| {
-                    Error::classified(
-                        ErrorKind::Corrupt,
-                        std::io::Error::other("invalid cache identity"),
-                    )
-                })?;
-                return Ok(Self {
-                    repository,
-                    id,
-                    observations: None,
-                });
+            if let Some(cache) = Self::existing(repository.clone()).await? {
+                return Ok(cache);
             }
             let id = nonce()?;
             let result = repository
@@ -97,6 +87,24 @@ impl Cache {
                 });
             }
         }
+    }
+
+    /// Inspect an existing cache without initializing an identity.
+    pub async fn existing(repository: Repository) -> Result<Option<Self>, Error> {
+        let key = metadata_key("identity");
+        let records = repository.get(&[key]).await?;
+        let Some(value) = &records[0] else {
+            return Ok(None);
+        };
+        let id = value
+            .as_ref()
+            .try_into()
+            .map_err(|_| corrupt("invalid cache identity"))?;
+        Ok(Some(Self {
+            repository,
+            id,
+            observations: None,
+        }))
     }
 
     /// Persistent identity for detecting repository replacement.

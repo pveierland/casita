@@ -56,3 +56,40 @@ when opening the repository takes longer than Cargo's 200 ms deadline.
 Send SIGINT or SIGTERM for orderly shutdown. Existing sockets are never
 replaced. After a crash, verify the old process has stopped before manually
 removing a stale socket.
+
+### Local administration
+
+Start the service using an absolute repository directory and a private
+socket directory. SIGINT or SIGTERM stops acceptance and allows active
+transfers a bounded grace period. Stop the service first for stable counts.
+Run administrative commands locally against an existing cache. They do not
+bind a socket or extend the storage protocol.
+
+```console
+casita-cargo-storage --repository /srv/storage health
+casita-cargo-storage --repository /srv/storage evict --max-bytes 1073741824 --limit 100
+casita-cargo-storage --repository /srv/storage evict --max-bytes 1073741824 --limit 100 --apply
+casita-cargo-storage --repository /srv/storage collect
+casita-cargo-storage --repository /srv/storage collect --apply
+```
+
+Health audits the repository and summarizes cache payload bytes without
+printing names. It checks immutable bindings against payload digests and
+requires a valid version token for each live index. The repository audit
+and cache inspection use separate snapshots. Logical occupancy counts
+aliases, unique bytes count each payload once and shared bytes are also
+reachable through permanent roots. Reclaimable bytes exclude all other
+roots. Active readers can delay physical recovery. Compression, chunk
+sharing, packing and metadata affect disk usage.
+
+Eviction defaults to a preview. Applying it checks each selected binding
+before removal. Recent access updates are coalesced over a minute on
+writable reads. Changed bindings can be skipped, so repeat the inspection
+afterward. This is a per-pass logical budget for this cache alone.
+Collection previews **repository-wide** unreachable data. Applying it also
+prunes abandoned cache index tokens. If collection is busy, retry later.
+Operations may commit partial progress and are safe to repeat.
+
+For request outcomes use the optional private metrics file. Count missing,
+conflict and error outcomes separately. The metrics include opaque keys
+and should be protected as sensitive operational data.
