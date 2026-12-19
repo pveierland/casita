@@ -239,3 +239,19 @@ async fn collection_keeps_independent_members_and_protects_readers() {
     reader.read_to_end(&mut retained).await.unwrap();
     assert_eq!(retained, b"shared");
 }
+
+#[tokio::test]
+async fn grouped_publication_is_all_or_nothing() {
+    let cache = Cache::open(Repository::memory().unwrap()).await.unwrap();
+    let key = |bytes: &[u8]| CacheKey::Object(blake3::hash(bytes).into());
+    let a = key(b"a");
+    let b = key(b"b");
+    assert!(cache.put_new(&[(a, b"a"), (b, b"x")]).await.is_err());
+    assert!(cache.get(a).await.unwrap().is_none());
+    cache.put_new(&[(a, b"a"), (b, b"b")]).await.unwrap();
+    let c = key(b"c");
+    assert!(cache.put_new(&[(c, b"c"), (a, b"a")]).await.is_err());
+    assert!(cache.get(c).await.unwrap().is_none());
+    assert_eq!(contents(&cache, a).await, b"a");
+    assert_eq!(contents(&cache, b).await, b"b");
+}

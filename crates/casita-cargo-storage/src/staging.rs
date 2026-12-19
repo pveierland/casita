@@ -117,3 +117,18 @@ impl From<rustix::io::Errno> for Error {
         Self::Invalid
     }
 }
+
+impl Upload {
+    pub async fn read_exact(self) -> Result<Vec<u8>, Error> {
+        use tokio::io::AsyncReadExt;
+        let mut bytes = Vec::with_capacity(self.size as usize + 1);
+        self.file
+            .take(self.size + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() as u64 != self.size {
+            return Err(Error::Invalid);
+        }
+        Ok(bytes)
+    }
+}

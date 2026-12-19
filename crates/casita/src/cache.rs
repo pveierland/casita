@@ -175,6 +175,44 @@ impl Cache {
         }))
     }
 
+    /// Atomically publish a batch of distinct absent immutable keys. A failed
+    /// check rejects the entire batch, so callers can retry independently.
+    pub async fn put_new(&self, uploads: &[(CacheKey, &[u8])]) -> Result<(), Error> {
+        if uploads.is_empty() {
+            return Ok(());
+        }
+        let session = self.repository.inner.mutation_session().await.app()?;
+        let mut staged = Vec::with_capacity(uploads.len());
+        let mut checks = Vec::with_capacity(uploads.len());
+        let mut changes = Vec::new();
+        let timings = timings::current();
+        for &(key, bytes) in uploads {
+            let digest = key.digest()?;
+            let name = self.root_name(key);
+            let payload = timings::timer(&timings, |t| &mut t.payload);
+            let object = session.stage_blob(bytes).await.app()?;
+            drop(payload);
+            if object.record().payload().digest().as_bytes() != &digest {
+                return Err(invalid("cache payload digest mismatch"));
+            }
+            checks.push(MetadataCheck::Root {
+                name: name.clone(),
+                expected: None,
+            });
+            changes.push(policy_change(&name, RootRetention::Evictable));
+            changes.push(MetadataChange::SetRoot {
+                name,
+                target: object.record().key().clone(),
+            });
+            staged.push(object);
+        }
+        session
+            .publish_with_metadata(staged, checks, changes)
+            .await
+            .app()?;
+        Ok(())
+    }
+
     /// Publish an immutable object or manifest after checking the entire upload.
     /// Even a duplicate upload must supply valid bytes.
     pub async fn put(

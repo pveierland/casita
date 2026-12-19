@@ -513,6 +513,15 @@
       "correctness": ["private linked library", "runtime identity", "fresh no-op"]
     },
     {
+      "id": "cargo-storage",
+      "suite_id": "repository-e2e",
+      "title": "Cargo storage socket throughput and latency",
+      "kind": "module",
+      "target": "benchmarks.suites.cargo_storage",
+      "profiles": ["smoke", "standard"],
+      "correctness": ["checked Connect outcomes", "byte-for-byte verified readback"]
+    },
+    {
       "id": "cargo-worktrees",
       "suite_id": "repository-e2e",
       "title": "Cargo worktree builds with private outputs",

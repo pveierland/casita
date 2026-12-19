@@ -19,6 +19,7 @@ CORE_BENCHES = ("write_path", "hash_inputs", "tar_import", "tar_scaling", "files
 SMOKE = {
     "cargo-projects": ["--profile", "smoke"],
     "cargo-worktrees": ["--profile", "smoke"],
+    "cargo-storage": ["--profile", "smoke"],
     "chunk-hash-batch": ["--profile", "smoke"],
     "chunk-manifest-stream": ["--profile", "smoke"],
     "chunk-upload-completion": ["--profile", "smoke"],
@@ -238,7 +239,7 @@ def build_binaries(output, build_dir, selected=None):
 
 def suite_arguments(identifier, binary_dir, profile, repetitions):
     from benchmarks.revisions import SUITE_BUILD_SPECS
-    if identifier in {"cargo-projects", "cargo-worktrees", "pin-protocol", "pin-protocol-s3", "pin-http"}:
+    if identifier in {"cargo-storage", "cargo-projects", "cargo-worktrees", "pin-protocol", "pin-protocol-s3", "pin-http"}:
         return ["--profile", profile, "--repetitions", str(repetitions)]
     if identifier in {"obrador-reads", "filesystem-transports", "erofs-transports", "pack-read-planning", "native-fskit", "native-fskit-portable", "native-fskit-repository", "native-fskit-launch", "native-fskit-launch-uncached", "native-fskit-launch-eager", "native-fskit-launch-enumeration-uncached", "native-fskit-launch-density-enumeration-uncached", "native-fskit-launch-density", "native-fskit-launch-density-phases", "native-fskit-launch-capabilities", "native-fskit-launch-zero-times", "native-fskit-first-launch", "native-fskit-workloads", "native-fskit-workloads-readers-16", "native-fskit-workloads-uncached", "native-fskit-workloads-read-trace", "native-fskit-first-launch-uncached", "native-fskit-launch-density-filename-bytes", "native-fskit-launch-profile", "native-fskit-launch-explicit-xattrs", "native-fskit-launch-density-explicit-xattrs"}:
         return ["--profile", profile, "--repetitions", str(repetitions)]

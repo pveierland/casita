@@ -68,6 +68,9 @@ impl PublicationRetry {
         if self.attempts >= 32 || tokio::time::Instant::now() >= self.deadline {
             return false;
         }
+        if let Some(record) = crate::cache::timings::current() {
+            record.lock().unwrap().retries += 1;
+        }
         let cap = (10_u64 << self.attempts.min(5)).min(250);
         let mut entropy = [0; 2];
         let _ = getrandom::fill(&mut entropy);
@@ -418,6 +421,9 @@ impl Publication {
                     started: std::time::Instant::now(),
                 };
                 let commit = crate::cache::timings::timer(&timings, |t| &mut t.commit);
+                if let Some(record) = &timings {
+                    record.lock().unwrap().commits += 1;
+                }
                 let committed = publication.metadata.commit(&base.revision, mutation).await;
                 drop(commit);
                 #[cfg(test)]

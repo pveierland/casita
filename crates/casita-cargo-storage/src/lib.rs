@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod generation;
 mod metrics;
+mod publication;
 mod staging;
 use std::{fs::File, sync::Arc, time::Instant};
 mod wire;
@@ -30,6 +31,7 @@ const MAX_MS: u64 = 200;
 #[derive(Clone)]
 pub struct Service {
     cache: Cache,
+    publications: Arc<publication::Queue>,
     access: Access,
     metrics: Option<Arc<File>>,
 }
@@ -177,6 +179,7 @@ impl Service {
     pub fn new(cache: Cache) -> Self {
         Self {
             cache,
+            publications: Arc::default(),
             metrics: None,
             access: Access::ReadOnly,
         }
@@ -185,6 +188,7 @@ impl Service {
     pub fn writable(cache: Cache) -> Self {
         Self {
             cache,
+            publications: Arc::default(),
             metrics: None,
             access: Access::ReadWrite,
         }
@@ -266,7 +270,12 @@ impl Service {
             Operation::Put if !matches!(key, CacheKey::Index(_)) => {
                 let mut upload = dir.upload(limit)?;
                 metrics::staged(upload.size, start.elapsed());
-                self.cache.put(key, upload.size, &mut upload.file).await?;
+                if upload.size <= publication::MAX_BYTES {
+                    let bytes = upload.read_exact().await?;
+                    self.publications.put(&self.cache, key, bytes).await?;
+                } else {
+                    self.cache.put(key, upload.size, &mut upload.file).await?;
+                }
                 Ok(result(Status::Stored))
             }
             Operation::PutIf => {

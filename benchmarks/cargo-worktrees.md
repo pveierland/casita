@@ -132,3 +132,13 @@ home. Then it shuts down both listeners and builds offline using ordinary
 Cargo. Index access during the fresh fetch remains intentional.
 
 See the [workload pins and samples](reports/cargo-worktrees/README.md).
+
+### Socket throughput
+
+Run `python3 -m benchmarks.suites.cargo_storage --profile standard --repetitions 3`
+from the repository root. Supply `--service PATH --client PATH` for prebuilt
+binaries (the client is the storage_client example). Use `--case new --bytes 4096
+--workers 8 --rounds 20` to isolate one load. Every run starts a fresh local
+repository. Wall time includes thread startup and socket setup, excludes input
+preparation and byte-for-byte readback. CPU includes both processes, setup and
+verification. Successful samples require every RPC to meet the service budget.

@@ -64,6 +64,8 @@ pub async fn measure(
                "payload_us":t.payload.as_micros(),
                "verify_ns":t.verification.as_nanos(),
                "flush_us":t.flush.as_micros(),
+               "commits":t.commits,
+               "retries":t.retries,
                "commit_us":t.commit.as_micros(),
             });
             // One append per RPC. Diagnostic failures cannot change a committed reply.
