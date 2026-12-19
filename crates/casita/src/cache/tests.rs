@@ -285,3 +285,25 @@ async fn mixed_group_checks_old_input_before_publishing_new_keys() {
     assert_eq!(stats.commits, 1);
     assert_eq!(contents(&cache, new).await, b"b");
 }
+
+#[tokio::test]
+async fn reuse_rechecks_independent_writers_and_eviction() {
+    use CachePublication::*;
+    let repository = Repository::memory().unwrap();
+    let reads = Cache::open(repository.clone())
+        .await
+        .unwrap()
+        .with_read_reuse();
+    let writes = Cache::open(repository.clone()).await.unwrap();
+    let key = CacheKey::Index(INDEX);
+    assert_eq!(replace(&writes, None, b"one").await, Stored);
+    let old = version(&reads).await;
+    assert_eq!(contents(&reads, key).await, b"one");
+    assert_eq!(replace(&writes, Some(old), b"two").await, Stored);
+    assert_ne!(version(&reads).await, old);
+    assert_eq!(contents(&reads, key).await, b"two");
+    let name = reads.root_name(key);
+    let target = repository.root(&name).await.unwrap().unwrap();
+    assert!(repository.remove_root(&name, &target).await.unwrap());
+    assert!(reads.get(key).await.unwrap().is_none());
+}

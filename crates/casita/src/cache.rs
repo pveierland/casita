@@ -1,5 +1,6 @@
 //! Repository-local cache for clients that manage their own opaque indexes.
 
+mod observations;
 pub(crate) mod timings;
 use crate::RootRetention;
 use crate::VerifiedReader;
@@ -32,6 +33,7 @@ pub enum CacheKey {
 #[derive(Clone)]
 pub struct Cache {
     repository: Repository,
+    observations: Option<observations::Readers>,
     id: [u8; 32],
 }
 
@@ -63,7 +65,11 @@ impl Cache {
                         std::io::Error::other("invalid cache identity"),
                     )
                 })?;
-                return Ok(Self { repository, id });
+                return Ok(Self {
+                    repository,
+                    id,
+                    observations: None,
+                });
             }
             let id = nonce()?;
             let result = repository
@@ -79,7 +85,11 @@ impl Cache {
                 )
                 .await?;
             if matches!(result, MetadataCommitResult::Committed { .. }) {
-                return Ok(Self { repository, id });
+                return Ok(Self {
+                    repository,
+                    id,
+                    observations: None,
+                });
             }
         }
     }
@@ -137,36 +147,34 @@ impl CacheKey {
 }
 
 impl Cache {
+    /// Keep one protected snapshot for a short burst of requests. Every
+    /// reuse checks the current repository revision and opens a fresh verifier.
+    /// Requires a running Tokio runtime with timers.
+    pub fn with_read_reuse(mut self) -> Self {
+        self.observations = Some(Default::default());
+        self
+    }
+
     /// Return a verified stream from the same protected snapshot as the root.
     pub async fn get(&self, key: CacheKey) -> Result<Option<CacheHit>, Error> {
-        let name = self.root_name(key);
-        let snapshot = self.repository.retained_reader().await?;
-        let Some(target) = snapshot.root(&name).await? else {
+        let snapshot = match &self.observations {
+            Some(readers) => readers.current(&self.repository).await?,
+            None => observations::Snapshot::open(&self.repository).await?,
+        };
+        let Some(observed) = snapshot.lookup(self, key).await? else {
             return Ok(None);
         };
         let reader = snapshot
-            .open_verified(&target)
+            .reader
+            .open_verified(&observed.target)
             .await?
             .ok_or_else(|| corrupt("missing cache object"))?;
-        let version = match key {
-            CacheKey::Object(digest) | CacheKey::Manifest(digest) => {
-                if reader.record().payload().digest().as_bytes() != &digest {
-                    return Err(corrupt("cache root has the wrong digest"));
-                }
-                None
-            }
-            CacheKey::Index(_) => {
-                let record = snapshot.get(&[version_key(&name)]).await?;
-                let token = record[0]
-                    .as_deref()
-                    .ok_or_else(|| corrupt("missing index version"))?;
-                Some(
-                    token
-                        .try_into()
-                        .map_err(|_| corrupt("invalid index version"))?,
-                )
-            }
-        };
+        if let CacheKey::Object(digest) | CacheKey::Manifest(digest) = key
+            && reader.record().payload().digest().as_bytes() != &digest
+        {
+            return Err(corrupt("cache root has the wrong digest"));
+        }
+        let version = observed.version;
         let size = reader.record().payload_size();
         Ok(Some(CacheHit {
             reader,

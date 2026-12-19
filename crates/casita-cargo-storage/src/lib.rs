@@ -178,7 +178,7 @@ impl Service {
 
     pub fn new(cache: Cache) -> Self {
         Self {
-            cache,
+            cache: cache.with_read_reuse(),
             publications: Arc::default(),
             metrics: None,
             access: Access::ReadOnly,
@@ -187,7 +187,7 @@ impl Service {
 
     pub fn writable(cache: Cache) -> Self {
         Self {
-            cache,
+            cache: cache.with_read_reuse(),
             publications: Arc::default(),
             metrics: None,
             access: Access::ReadWrite,
