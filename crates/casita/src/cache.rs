@@ -99,5 +99,104 @@ impl Cache {
     }
 }
 
+use crate::VerifiedReader;
+use crate::api::ApplicationResult;
+use crate::metadata::MetadataError;
+use crate::repository::RepositoryError;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+/// A protected cache read. Keep the reader until all bytes have been consumed.
+pub struct CacheHit {
+    /// Stream that authenticates content before returning it.
+    pub reader: VerifiedReader,
+    /// Raw payload length.
+    pub size: u64,
+}
+
+fn invalid(message: &'static str) -> Error {
+    Error::classified(ErrorKind::InvalidInput, std::io::Error::other(message))
+}
+
+fn corrupt(message: &'static str) -> Error {
+    Error::classified(ErrorKind::Corrupt, std::io::Error::other(message))
+}
+
+impl CacheKey {
+    fn digest(self) -> Result<[u8; 32], Error> {
+        match self {
+            Self::Object(hash) | Self::Manifest(hash) => Ok(hash),
+            Self::Index(_) => Err(invalid("index requires conditional publication")),
+        }
+    }
+}
+
+impl Cache {
+    /// Return a verified stream from the same protected snapshot as the root.
+    pub async fn get(&self, key: CacheKey) -> Result<Option<CacheHit>, Error> {
+        let digest = key.digest()?;
+        let name = self.root_name(key);
+        let snapshot = self.repository.retained_reader().await?;
+        let Some(target) = snapshot.root(&name).await? else {
+            return Ok(None);
+        };
+        let reader = snapshot
+            .open_verified(&target)
+            .await?
+            .ok_or_else(|| corrupt("missing cache object"))?;
+        if reader.record().payload().digest().as_bytes() != &digest {
+            return Err(corrupt("cache root has the wrong digest"));
+        }
+        let size = reader.record().payload_size();
+        Ok(Some(CacheHit { reader, size }))
+    }
+
+    /// Publish an immutable object or manifest after checking the entire upload.
+    /// Even a duplicate upload must supply valid bytes.
+    pub async fn put(
+        &self,
+        key: CacheKey,
+        size: u64,
+        reader: &mut (impl AsyncRead + Unpin),
+    ) -> Result<(), Error> {
+        let digest = key.digest()?;
+        let name = self.root_name(key);
+        let session = self.repository.inner.mutation_session().await.app()?;
+        let staged = session
+            .stage_blob_reader(&mut reader.take(size.saturating_add(1)))
+            .await
+            .app()?;
+        let record = staged.record();
+        if record.payload_size() != size || record.payload().digest().as_bytes() != &digest {
+            return Err(invalid("cache payload size or digest mismatch"));
+        }
+        let target = record.key().clone();
+        let checks = vec![MetadataCheck::Root {
+            name: name.clone(),
+            expected: None,
+        }];
+        let changes = vec![MetadataChange::SetRoot {
+            name: name.clone(),
+            target: target.clone(),
+        }];
+        match session
+            .publish_with_metadata(vec![staged], checks, changes)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(RepositoryError::Metadata(MetadataError::CheckFailed { .. })) => {
+                if self.repository.root(&name).await?.as_ref() == Some(&target) {
+                    Ok(())
+                } else {
+                    Err(Error::classified(
+                        ErrorKind::ImmutableConflict,
+                        std::io::Error::other("cache root changed during publication"),
+                    ))
+                }
+            }
+            Err(error) => Err(error).app(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

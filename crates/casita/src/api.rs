@@ -354,7 +354,7 @@ impl ApplicationError for TransferError {
     }
 }
 
-trait ApplicationResult<T> {
+pub(crate) trait ApplicationResult<T> {
     fn app(self) -> Result<T, Error>;
 }
 
