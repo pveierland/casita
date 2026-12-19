@@ -263,3 +263,61 @@ async fn immutable() {
         assert!(parse_key(kind).is_err());
     }
 }
+
+#[tokio::test]
+async fn publication_survives_lost_reply() {
+    let repo = private();
+    let service = Service::writable(open(repo.path()).await.cache);
+    assert_eq!(negotiate(&service).await.access(), Access::ReadWrite);
+    let temp = private();
+    let path = temp.path().join("data");
+    let mut request = Transfer {
+        repository: service.repository(),
+        key: format!("index/{}", hex([4; 32])),
+        staging: temp.path().to_str().unwrap().into(),
+        expected_token: None,
+    };
+    fs::write(&path, b"one").unwrap();
+    rpc(&service, "Put", request.clone(), 400).await;
+    assert_eq!(
+        rpc(&service, "PutIf", request.clone(), 200).await,
+        result(Status::Stored).encode_to_vec()
+    );
+    assert_eq!(
+        rpc(&service, "PutIf", request.clone(), 200).await,
+        result(Status::Conflict).encode_to_vec()
+    );
+    fs::remove_file(&path).unwrap();
+    let read = rpc(&service, "Get", request.clone(), 200).await;
+    let token = TransferResult::decode(read.as_slice())
+        .unwrap()
+        .token
+        .unwrap();
+    fs::write(&path, b"two").unwrap();
+    request.expected_token = Some(token.clone());
+    rpc(&service, "Get", request.clone(), 400).await;
+    // Discard the completed response and retry the same request after restart.
+    drop(
+        service
+            .transfer(Operation::PutIf, request.clone())
+            .await
+            .unwrap(),
+    );
+    drop(service);
+    let service = Service::writable(open(repo.path()).await.cache);
+    assert_eq!(
+        rpc(&service, "PutIf", request.clone(), 200).await,
+        result(Status::Conflict).encode_to_vec()
+    );
+    fs::remove_file(&path).unwrap();
+    request.expected_token = None;
+    let read = rpc(&service, "Get", request, 200).await;
+    assert_ne!(
+        TransferResult::decode(read.as_slice())
+            .unwrap()
+            .token
+            .unwrap(),
+        token
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"two");
+}

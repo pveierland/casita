@@ -6,7 +6,7 @@
 mod generation;
 mod staging;
 mod wire;
-use casita::CacheKey;
+use casita::{CacheKey, CachePublication};
 use staging::Staging;
 use wire::{Status, TransferResult};
 
@@ -28,6 +28,7 @@ const MAX_MS: u64 = 200;
 #[derive(Clone)]
 pub struct Service {
     cache: Cache,
+    access: Access,
 }
 
 #[derive(Debug)]
@@ -157,7 +158,17 @@ impl Service {
     }
 
     pub fn new(cache: Cache) -> Self {
-        Self { cache }
+        Self {
+            cache,
+            access: Access::ReadOnly,
+        }
+    }
+
+    pub fn writable(cache: Cache) -> Self {
+        Self {
+            cache,
+            access: Access::ReadWrite,
+        }
     }
 
     fn repository(&self) -> String {
@@ -173,7 +184,7 @@ impl Service {
             repository: self.repository(),
             max_message_bytes: offer.max_message_bytes.min(MAX_FRAME as u32),
             max_token_bytes: 64,
-            access: Access::ReadOnly.into(),
+            access: self.access.into(),
         }
         .encode_to_vec())
     }
@@ -183,7 +194,7 @@ impl Service {
             return Err(Error::RepositoryMismatch);
         }
 
-        if !matches!(operation, Operation::Get) {
+        if self.access == Access::ReadOnly && !matches!(operation, Operation::Get) {
             return Err(Error::PermissionDenied);
         }
         self.stage(operation, request)
@@ -196,7 +207,7 @@ impl Service {
         operation: Operation,
         request: Transfer,
     ) -> Result<TransferResult, Error> {
-        if request.expected_token.is_some() {
+        if !matches!(operation, Operation::PutIf) && request.expected_token.is_some() {
             return Err(Error::Invalid);
         }
         let key = parse_key(&request.key)?;
@@ -231,6 +242,22 @@ impl Service {
                 let mut upload = dir.upload(limit)?;
                 self.cache.put(key, upload.size, &mut upload.file).await?;
                 Ok(result(Status::Stored))
+            }
+            Operation::PutIf => {
+                let CacheKey::Index(index) = key else {
+                    return Err(Error::Invalid);
+                };
+                let expected = request.expected_token.as_deref().map(digest).transpose()?;
+                let mut upload = dir.upload(limit)?;
+                let status = match self
+                    .cache
+                    .put_if(index, expected, upload.size, &mut upload.file)
+                    .await?
+                {
+                    CachePublication::Stored => Status::Stored,
+                    CachePublication::Conflict => Status::Conflict,
+                };
+                Ok(result(status))
             }
             _ => Err(Error::Invalid),
         }
