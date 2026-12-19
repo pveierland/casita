@@ -90,6 +90,8 @@ def build(args, provider, phase):
         cmd.extend(["--config", 'profile.dev.trim-paths="all"'])
     if args.mode != "off":
         cmd.append("-Zbuild-cache")
+    if args.publication_wait and phase == "producer":
+        cmd.extend(["--config", f"storage.build-cache-wait={args.publication_wait}"])
     before = len(provider.calls())
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.monotonic()
@@ -108,11 +110,16 @@ def build(args, provider, phase):
     output = target / "debug" / binary
     verify(args.project, output, root)
     calls = provider.calls()[before:]
+    pending = len(list(home.glob("storage/*/.outbox/*/*.json")))
+    if args.publication_wait and phase == "producer":
+        if pending or not any("storage flush" in line and "unqueued=0" in line
+                              for line in result.stderr.splitlines()):
+            raise RuntimeError("expected a completed publication from a client supporting storage.build-cache-wait")
     return dict(phase=phase, wall_s=elapsed, child_cpu_s=after.ru_utime + after.ru_stime - usage.ru_utime - usage.ru_stime,
                 rustc=len(commands), executable=sha256(output), disk=disk(work), repository=disk(provider.repo),
                 compiler_hits=sum(map(int, re.findall(r"compiler_hits=(\d+)", result.stderr))),
                 compiler_misses=sum(map(int, re.findall(r"compiler_misses=(\d+)", result.stderr))),
-                pending=len(list(home.glob("storage/*/.outbox/*/*.json"))),
+                pending=pending,
                 methods=Counter(call["method"] for call in calls),
                 bytes=sum(call["bytes"] for call in calls),
                 outcomes=Counter(call["outcome"] for call in calls),
@@ -145,7 +152,14 @@ def main(argv=None):
     parser.add_argument("--project", choices=PROJECTS, default="smoke")
     parser.add_argument("--mode", choices=["off", "local", "directory", "persistent", "launched", "unavailable"], default="off")
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--publication-wait", type=int, metavar="SECONDS",
+                        help="require completed producer publication before removing its home")
     args = parser.parse_args(argv)
+    if args.publication_wait is not None:
+        if args.source_recovery or args.mode not in ("directory", "persistent", "launched"):
+            parser.error("--publication-wait needs a writable build cache provider")
+        if not 1 <= args.publication_wait <= 300:
+            parser.error("--publication-wait must be between 1 and 300 seconds")
     args.cargo = args.cargo.absolute()
     if args.service:
         args.service = args.service.resolve(strict=True)
@@ -178,7 +192,8 @@ def sample_project(args):
         (root / "registry").symlink_to(args.registry.resolve(strict=True))
         provider = Provider(root, args.mode, args.service, metrics=True)
         sample = dict(project=args.project, source=tree_digest(args.source), lock=sha256(args.source / "Cargo.lock"),
-                      mode=args.mode, jobs=args.jobs, cargo=sha256(args.cargo),
+                      mode=args.mode, jobs=args.jobs, publication_wait=args.publication_wait,
+                      cargo=sha256(args.cargo),
                       service=sha256(args.service) if args.service else None, phases=[])
         try:
             provider.start()

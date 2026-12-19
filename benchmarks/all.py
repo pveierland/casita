@@ -239,7 +239,13 @@ def build_binaries(output, build_dir, selected=None):
 
 def suite_arguments(identifier, binary_dir, profile, repetitions):
     from benchmarks.revisions import SUITE_BUILD_SPECS
-    if identifier in {"cargo-storage", "cargo-projects", "cargo-worktrees", "pin-protocol", "pin-protocol-s3", "pin-http"}:
+    if identifier == "cargo-storage":
+        args = ["--profile", profile, "--repetitions", str(repetitions)]
+        client, service = binary_dir / "storage_client", binary_dir / "casita-cargo-storage"
+        if client.is_file() and service.is_file():
+            args.extend(["--client", str(client), "--service", str(service)])
+        return args
+    if identifier in {"cargo-projects", "cargo-worktrees", "pin-protocol", "pin-protocol-s3", "pin-http"}:
         return ["--profile", profile, "--repetitions", str(repetitions)]
     if identifier in {"obrador-reads", "filesystem-transports", "erofs-transports", "pack-read-planning", "native-fskit", "native-fskit-portable", "native-fskit-repository", "native-fskit-launch", "native-fskit-launch-uncached", "native-fskit-launch-eager", "native-fskit-launch-enumeration-uncached", "native-fskit-launch-density-enumeration-uncached", "native-fskit-launch-density", "native-fskit-launch-density-phases", "native-fskit-launch-capabilities", "native-fskit-launch-zero-times", "native-fskit-first-launch", "native-fskit-workloads", "native-fskit-workloads-readers-16", "native-fskit-workloads-uncached", "native-fskit-workloads-read-trace", "native-fskit-first-launch-uncached", "native-fskit-launch-density-filename-bytes", "native-fskit-launch-profile", "native-fskit-launch-explicit-xattrs", "native-fskit-launch-density-explicit-xattrs"}:
         return ["--profile", profile, "--repetitions", str(repetitions)]
@@ -364,7 +370,7 @@ def main(argv=None):
             binary_dir.mkdir()
             save(output / "artifacts.json", {path.name: storage.retain_binary(path, binary_dir / path.name)
                  for path in args.bin_dir.resolve().iterdir() if path.is_file()})
-        elif set(selected) <= {"filesystem-transports", "erofs-transports", "pin-protocol", "pin-protocol-s3", "pin-http", "remote-pin-cost", "native-fskit", "native-fskit-portable", "native-fskit-repository", "native-fskit-launch", "native-fskit-launch-uncached", "native-fskit-launch-eager", "native-fskit-launch-enumeration-uncached", "native-fskit-launch-density-enumeration-uncached", "native-fskit-launch-density", "native-fskit-launch-density-phases", "native-fskit-launch-capabilities", "native-fskit-launch-zero-times", "native-fskit-first-launch", "native-fskit-workloads", "native-fskit-workloads-readers-16", "native-fskit-workloads-uncached", "native-fskit-workloads-read-trace", "native-fskit-first-launch-uncached", "native-fskit-launch-density-filename-bytes", "native-fskit-launch-profile", "native-fskit-launch-explicit-xattrs", "native-fskit-launch-density-explicit-xattrs"}:
+        elif set(selected) <= {"cargo-storage", "filesystem-transports", "erofs-transports", "pin-protocol", "pin-protocol-s3", "pin-http", "remote-pin-cost", "native-fskit", "native-fskit-portable", "native-fskit-repository", "native-fskit-launch", "native-fskit-launch-uncached", "native-fskit-launch-eager", "native-fskit-launch-enumeration-uncached", "native-fskit-launch-density-enumeration-uncached", "native-fskit-launch-density", "native-fskit-launch-density-phases", "native-fskit-launch-capabilities", "native-fskit-launch-zero-times", "native-fskit-first-launch", "native-fskit-workloads", "native-fskit-workloads-readers-16", "native-fskit-workloads-uncached", "native-fskit-workloads-read-trace", "native-fskit-first-launch-uncached", "native-fskit-launch-density-filename-bytes", "native-fskit-launch-profile", "native-fskit-launch-explicit-xattrs", "native-fskit-launch-density-explicit-xattrs"}:
             # These suites need no shared build or build their own probe.
             binary_dir = output / "bin"
             binary_dir.mkdir()

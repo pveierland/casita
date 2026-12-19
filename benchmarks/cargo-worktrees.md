@@ -109,6 +109,14 @@ and a local registry containing the required archives and index. Supply
 `--git-db` for Casita to seed only Cargo's git database. Keep the registry
 and source snapshot constant across providers.
 
+For a short-lived producer with a writable provider, add
+`--publication-wait 30` to request up to 30 seconds of delivery time.
+Only the producer uses this setting. Its reported wall time includes that
+wait. The runner requires a successful completion report and an empty local
+retry queue before deleting the producer. Use a client supporting
+`storage.build-cache-wait`. Omit this option to measure default delivery.
+Check the consumer command count separately to establish actual reuse.
+
 ```sh
 python3 -m benchmarks.cli run cargo-projects --project pulldown-cmark \
   --cargo "$CLIENT" --registry "$REGISTRY" --source "$SOURCE" \
@@ -142,3 +150,42 @@ binaries (the client is the storage_client example). Use `--case new --bytes 409
 repository. Wall time includes thread startup and socket setup, excludes input
 preparation and byte-for-byte readback. CPU includes both processes, setup and
 verification. Successful samples require every RPC to meet the service budget.
+
+The smoke profile checks all six workloads. The standard profile includes
+concurrency below, at and above the 16 active requests per direction, and sizes
+on both sides of the staging, read-ahead and download buffer boundaries.
+
+| Case | Timed operation |
+| --- | --- |
+| new | Put a unique object |
+| present | Put unique keys with nine in each full ten already stored |
+| duplicate | Put a distinct object per round with the same sequence at all workers |
+| read | Get each preloaded object once |
+| hot | Get one preloaded object into separate private directories |
+| index | Create separate opaque indexes with absent expectations |
+
+For example, to compare staging and repository devices, use a writable tmpfs
+mount for one of the two runs. The same pair of prebuilt binaries can be
+supplied to both invocations. Each run creates a disposable subdirectory.
+
+```sh
+python3 -m benchmarks.cli run cargo-storage --case hot --bytes 1048576 --workers 1 --repetitions 3 --output same.json
+python3 -m benchmarks.cli run cargo-storage --case hot --bytes 1048576 --workers 1 --repetitions 3 --repository-parent /dev/shm --output split.json
+```
+
+Check `same_device` before interpreting a cross-device comparison. The local
+store supplies authenticated streams from chunk storage. There is no raw
+verified payload file to reflink. A successful download always materializes
+an independent staging file.
+
+Worker threads synchronize once before sending requests. Each RPC uses a
+new connection. Generated payloads are compressible, with an eight-byte
+sequence number followed by a repeated byte. The client retains expected
+bytes for every operation until readback. Size custom runs accordingly.
+Percentiles use nearest rank on client latency. The report includes raw
+nanoseconds, method and outcome checks, throughput in operations and bytes
+per second, and binary SHA-256 digests. On Linux the service process samples
+and I/O counter deltas also include seeding and validation. Sampling every
+10 ms can miss short peaks. Group commit counters and durations are charged
+once to the driving request. Sum counts over a run, including zero-count
+waiters. Missing fields on older binaries are unknown. Timing phases overlap.

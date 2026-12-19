@@ -61,6 +61,13 @@ class Worktrees(unittest.TestCase):
             rows = json.loads(path.read_text())["samples"][0]["rows"]
             self.assertEqual([row["phase"] for row in rows], ["concurrent"] * 2 + ["restored"] * 2)
 
+    def test_publication_wait_needs_a_writable_destination_and_a_bound(self):
+        from benchmarks.suites import cargo_projects
+        for mode, seconds in [("off", "1"), ("unavailable", "1"), ("directory", "0"), ("directory", "301")]:
+            with self.subTest(mode=mode, seconds=seconds), self.assertRaises(SystemExit) as exc:
+                cargo_projects.main(["--mode", mode, "--publication-wait", seconds])
+            self.assertEqual(exc.exception.code, 2)
+
     def test_linked_project(self):
         from benchmarks.suites import cargo_projects
         with tempfile.TemporaryDirectory() as tmp:
