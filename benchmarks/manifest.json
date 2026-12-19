@@ -504,6 +504,15 @@
   ],
   "entrypoints": [
     {
+      "id": "cargo-worktrees",
+      "suite_id": "repository-e2e",
+      "title": "Cargo worktree builds with private outputs",
+      "kind": "module",
+      "target": "benchmarks.suites.cargo_worktrees",
+      "profiles": ["smoke", "standard"],
+      "correctness": ["linked library values", "checkout path", "fresh no-op"]
+    },
+    {
       "id": "chunk-hash-batch",
       "suite_id": "native-git",
       "title": "Bounded chunk hash jobs across count, byte and admission boundaries",
