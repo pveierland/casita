@@ -277,8 +277,14 @@ impl Service {
                 if copied != hit.size {
                     return Err(Error::Backend);
                 }
-                download.finish();
                 metrics::downloaded(copied, start.elapsed());
+                if matches!(self.access, Access::ReadWrite) {
+                    // Limit time spent refreshing retention metadata. Keep the
+                    // staging guard armed if the caller cancels during this wait.
+                    let hint = self.cache.record_access(key, &hit);
+                    let _ = timeout(Duration::from_millis(5), hint).await;
+                }
+                download.finish();
                 Ok(TransferResult {
                     size: Some(hit.size),
                     token: hit.version.map(hex),

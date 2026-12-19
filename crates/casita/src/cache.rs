@@ -2,6 +2,8 @@
 
 mod observations;
 mod occupancy;
+mod pressure;
+pub use pressure::CacheEviction;
 pub(crate) mod timings;
 use crate::RootRetention;
 use crate::VerifiedReader;

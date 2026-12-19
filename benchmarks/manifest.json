@@ -531,6 +531,15 @@
       "correctness": ["linked library values", "checkout path", "fresh no-op"]
     },
     {
+      "id": "cache-pressure",
+      "suite_id": "repository-e2e",
+      "title": "Checked cache eviction and access tracking",
+      "kind": "module",
+      "target": "benchmarks.suites.cache_pressure",
+      "profiles": ["smoke", "standard"],
+      "correctness": ["checked removals", "retained counts", "coalesced writes"]
+    },
+    {
       "id": "chunk-hash-batch",
       "suite_id": "native-git",
       "title": "Bounded chunk hash jobs across count, byte and admission boundaries",

@@ -300,9 +300,17 @@ where
         }
         loop {
             let snapshot = self.state.snapshot().await?;
-            let roots = snapshot.roots().try_collect::<Vec<_>>().await?;
-            let mut candidates = Vec::new();
-            for batch in roots.chunks(1024) {
+            // Root order already resolves ties by name. Keep only the
+            // oldest candidate and one bounded batch of policy reads.
+            struct Candidate {
+                used: u64,
+                name: RootName,
+                target: ObjectKey,
+                value: Bytes,
+            }
+            let mut oldest: Option<Candidate> = None;
+            let mut roots = snapshot.roots().try_chunks(1024);
+            while let Some(batch) = roots.try_next().await.map_err(|error| error.1)? {
                 let keys = batch
                     .iter()
                     .map(|root| policy_key(root.name()))
@@ -312,12 +320,27 @@ where
                     if let Some(value) = value
                         && let Some(used) = last_use(&value)
                     {
-                        candidates.push((used, root.name().clone(), root.target().clone(), value));
+                        if oldest
+                            .as_ref()
+                            .is_none_or(|prior| (used, root.name()) < (prior.used, &prior.name))
+                        {
+                            oldest = Some(Candidate {
+                                used,
+                                name: root.name().clone(),
+                                target: root.target().clone(),
+                                value,
+                            });
+                        }
                     }
                 }
             }
-            candidates.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-            let Some((_, name, target, value)) = candidates.into_iter().next() else {
+            let Some(Candidate {
+                name,
+                target,
+                value,
+                ..
+            }) = oldest
+            else {
                 return Ok(None);
             };
             let key = policy_key(&name);
