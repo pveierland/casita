@@ -238,10 +238,14 @@ pub use path::{PathComponent, PathComponentError, SymlinkTarget, SymlinkTargetEr
 #[cfg(feature = "native")]
 mod api;
 #[cfg(feature = "native")]
+mod cache;
+#[cfg(feature = "native")]
 pub use api::{
     CollectionReport, Error, IntegrityReport, MetadataReader, Reader, Repository, RetainedReader,
     VerifiedReader,
 };
+#[cfg(feature = "native")]
+pub use cache::{Cache, CacheKey};
 #[cfg(feature = "native")]
 pub use metadata::{
     MetadataChange, MetadataCheck, MetadataCommitResult, MetadataCursor, MetadataKey, MetadataPage,
