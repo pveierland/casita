@@ -3357,3 +3357,28 @@ Use `--case contended --workers 8 --rounds 32` to race absent-token
 creates of identical index bytes. Each round uses a new key. Exactly one
 caller per key must succeed and every other caller must observe conflict.
 Use `--case index` for independent keys at the same concurrency.
+
+### Service latency during linked builds
+
+```sh
+benchmark run cargo-projects --cargo /path/to/cargo --service /path/to/casita-cargo-storage \
+  --project pulldown-cmark --source /path/to/locked-source --registry /path/to/local-registry \
+  --mode persistent --jobs 3 --publication-wait 180 --output /tmp/linked.json
+```
+
+Inspect each phase's `service_traffic` alongside compiler invocations, pending
+publications and the linked executable checks. Rates divide observed calls or
+successful transfer bytes by build wall time, including compilation. They
+describe demand during this build. Percentiles are nearest ranks over server
+durations in microseconds, including errors and conflicts. Only stored and
+present outcomes count toward transfer bytes. A missing method means no
+completed call was logged in the observation interval. Client cancellations
+and work completed after the build can be absent from this log. Compare
+attempt counts and error counts before drawing conclusions from tail latency.
+
+For example, one locked pulldown-cmark producer and consumer pair with three
+jobs and a persistent service logged 36 Get, 24 Put and six PutIf calls.
+This motivates overlapping methods in the mixed socket case. The synthetic
+workload increases conditional traffic and pre-seeds reads for repeatable
+hits. Actual producers also miss, and publication completion and hit rates
+must be checked independently.

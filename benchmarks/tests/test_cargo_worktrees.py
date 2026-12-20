@@ -75,3 +75,17 @@ class Worktrees(unittest.TestCase):
             cargo_projects.main(["--output", str(path)])
             phases = json.loads(path.read_text())["phases"]
             self.assertEqual([phase["rustc"] for phase in phases], [2, 2, 0])
+
+    def test_service_tail_includes_deadlines_but_goodput_excludes_them(self):
+        from benchmarks.suites.cargo_projects import service_traffic
+        ok = dict(method="Put", outcome="STATUS_STORED", error=None, elapsed_us=30, bytes=64)
+        failed = dict(ok, error="Deadline", outcome="error", elapsed_us=200000)
+        conflict = dict(ok, method="PutIf", outcome="STATUS_CONFLICT")
+        result = service_traffic([ok, failed, conflict], 2)
+        self.assertEqual(result["Put"]["transfer_bytes_s"], 32)
+        self.assertEqual(result["Put"]["attempts_s"], 1)
+        self.assertEqual(result["Put"]["p50_us"], 30)
+        self.assertEqual(result["Put"]["p99_us"], 200000)
+        self.assertEqual(result["Put"]["errors"], {"Deadline": 1})
+        self.assertEqual(result["PutIf"]["transfers"], 0)
+        self.assertEqual(service_traffic([], 1), {})

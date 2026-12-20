@@ -6,6 +6,7 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -69,6 +70,27 @@ def verify(name, binary, root):
         assert output == b"<h1>Qualification</h1>\n<p><em>linked</em></p>\n", output
 
 
+def service_traffic(calls, elapsed):
+    """Measure completed server calls over build time, including failed attempts."""
+    methods = {}
+    for method in sorted({call["method"] for call in calls}):
+        rows = [call for call in calls if call["method"] == method]
+        times = sorted(row["elapsed_us"] for row in rows)
+        if times[0] < 0:
+            raise ValueError("negative service duration")
+        latency = {f"p{p}_us": times[math.ceil(len(times) * p / 100) - 1]
+                   for p in (50, 95, 99)}
+        success = [row for row in rows
+                   if not row["error"] and row["outcome"] in ("STATUS_STORED", "STATUS_PRESENT")]
+        methods[method] = dict(
+            attempts=len(rows), attempts_s=len(rows) / elapsed,
+            transfers=len(success), transfer_bytes_s=sum(row["bytes"] for row in success) / elapsed,
+            errors=Counter(row["error"] for row in rows if row["error"]),
+            outcomes=Counter(row["outcome"] for row in rows),
+            max_us=times[-1], **latency)
+    return methods
+
+
 def build(args, provider, phase):
     binary, library = PROJECTS[args.project]
     work = provider.root / ("producer" if phase == "producer" else "consumer")
@@ -107,9 +129,9 @@ def build(args, provider, phase):
         extern = f"--extern {library}={target}/debug/"
         assert any(extern in line and f"/lib{library}-" in line and "--crate-type bin" in line
                    for line in commands), extern
+    calls = provider.calls()[before:]
     output = target / "debug" / binary
     verify(args.project, output, root)
-    calls = provider.calls()[before:]
     pending = len(list(home.glob("storage/*/.outbox/*/*.json")))
     if args.publication_wait and phase == "producer":
         if pending or not any("storage flush" in line and "unqueued=0" in line
@@ -120,6 +142,7 @@ def build(args, provider, phase):
                 compiler_hits=sum(map(int, re.findall(r"compiler_hits=(\d+)", result.stderr))),
                 compiler_misses=sum(map(int, re.findall(r"compiler_misses=(\d+)", result.stderr))),
                 pending=pending,
+                service_traffic=service_traffic(calls, elapsed),
                 methods=Counter(call["method"] for call in calls),
                 bytes=sum(call["bytes"] for call in calls),
                 outcomes=Counter(call["outcome"] for call in calls),
