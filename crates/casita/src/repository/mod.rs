@@ -86,6 +86,8 @@ mod collection_timing;
 #[cfg(test)]
 mod mutation_catalog_tests;
 mod publication;
+#[cfg(feature = "s3")]
+pub(crate) use publication::PublicationRetry;
 #[cfg(test)]
 mod publication_retry_tests;
 pub(crate) use collection_timing::CollectionPhase;

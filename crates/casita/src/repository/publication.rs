@@ -51,20 +51,20 @@ impl PublicationBase {
 
 /// One budget shared by stale-revision and pre-append maintenance retries.
 /// Check deadlines between attempts, never by cancelling a submitted commit.
-pub(super) struct PublicationRetry {
+pub(crate) struct PublicationRetry {
     attempts: u32,
     deadline: tokio::time::Instant,
 }
 
 impl PublicationRetry {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             attempts: 1,
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         }
     }
 
-    pub(super) async fn wait(&mut self) -> bool {
+    pub(crate) async fn wait(&mut self) -> bool {
         if self.attempts >= 32 || tokio::time::Instant::now() >= self.deadline {
             return false;
         }

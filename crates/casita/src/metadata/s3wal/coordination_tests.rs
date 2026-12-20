@@ -861,3 +861,45 @@ async fn cache_identity_survives_wal_reopen() {
         repo.flush().await.unwrap();
     }
 }
+
+async fn shared_cache(storage: Arc<dyn object_store::ObjectStore>, writer: &str) -> crate::Cache {
+    let inner = rustfs_repository(storage, "shared-cache", writer).await;
+    crate::Cache::open(crate::Repository {
+        inner: inner.into_builtin(),
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn shared_cache_conditional_publication_has_one_durable_winner() {
+    use crate::{CacheKey, CachePublication};
+    use tokio::io::AsyncReadExt;
+    let storage = Arc::new(object_store::memory::InMemory::new());
+    let first = shared_cache(storage.clone(), "first").await;
+    let second = shared_cache(storage.clone(), "second").await;
+    let key = [7; 32];
+    let mut version = None;
+    for round in 0..3 {
+        let mut a = &b"left"[..];
+        let mut b = &b"else"[..];
+        let (left, right) = tokio::join!(
+            first.put_if(key, version, 4, &mut a),
+            second.put_if(key, version, 4, &mut b)
+        );
+        let expected = match (left.unwrap(), right.unwrap()) {
+            (CachePublication::Stored, CachePublication::Conflict) => b"left",
+            (CachePublication::Conflict, CachePublication::Stored) => b"else",
+            outcomes => panic!("unexpected outcomes in round {round}: {outcomes:?}"),
+        };
+        let observer = shared_cache(storage.clone(), "observer").await;
+        let mut hit = observer.get(CacheKey::Index(key)).await.unwrap().unwrap();
+        let mut actual = Vec::new();
+        hit.reader.read_to_end(&mut actual).await.unwrap();
+        assert_eq!(&actual[..], expected);
+        assert_ne!(hit.version, version);
+        version = Some(hit.version.unwrap());
+        drop(hit);
+        observer.repository().flush().await.unwrap();
+    }
+}

@@ -707,6 +707,14 @@ impl S3WalMetadataStore {
                             "invalid s3wal manifest after initialization: {error}"
                         ))
                     })?;
+                    if manifest_and_witness
+                        .manifest
+                        .next_write_timestamp()
+                        .offset()
+                        != loaded.next_write_position.offset() + 1
+                    {
+                        return self.load_state_at_manifest().await;
+                    }
                     return Ok(LoadedState {
                         state: Some(initial),
                         next_write_position: manifest_and_witness.manifest.next_write_timestamp(),
@@ -1427,10 +1435,20 @@ impl MetadataStore for S3WalMetadataStore {
         {
             return Err(MetadataError::RootVerificationRequired);
         }
+        // Retry only definite pre-publication failures. Always repeat the
+        // checks against the new revision, including after a checkpoint race.
+        let mut retry = crate::repository::PublicationRetry::new();
         loop {
             let revision = self.snapshot().await?.revision();
             match self.commit(&revision, mutation.clone()).await {
-                Err(MetadataError::StaleRevision { .. }) => continue,
+                Err(
+                    error
+                    @ (MetadataError::StaleRevision { .. } | MetadataError::MaintenanceFenced),
+                ) => {
+                    if !retry.wait().await {
+                        return Err(error);
+                    }
+                }
                 result => return result,
             }
         }
@@ -1647,6 +1665,13 @@ impl S3WalMetadataStore {
                                 "invalid s3wal manifest after commit: {error}"
                             ))
                         })?;
+                        // Another handle may have advanced the manifest since this
+                        // append. Never attach a later witness to an earlier state.
+                        if manifest_and_witness.manifest.next_write_timestamp().offset()
+                            != plan.required_position.offset()+1 {
+                            self.checkpoint.lock().unwrap().take();
+                            return Ok(result);
+                        }
                         // The record landed at the position required by its
                         // plan, which is also the base of a new checkpoint.
                         let (base_position, tail_deltas) = match plan.delta_base {
