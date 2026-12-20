@@ -856,6 +856,7 @@ async fn cache_requires_application_records_on_shared_storage() {
             inner: inner.into_builtin(),
         };
         let before = repo.roots().await.unwrap();
+        assert!(!repo.supports_metadata_records());
         let Err(error) = crate::Cache::open(repo.clone()).await else {
             panic!("remote profile unexpectedly accepted application records");
         };

@@ -630,6 +630,14 @@ impl Repository {
         self.inner.checkout(root, target).await.app()
     }
 
+    /// Whether the backend supports ordered application record reads and
+    /// checked record updates atomic with objects and roots. Cache identity,
+    /// index versions and retention policies require this contract. This
+    /// reports backend support without performing I/O or probing permissions.
+    pub fn supports_metadata_records(&self) -> bool {
+        self.inner.metadata().supports_metadata_records()
+    }
+
     /// Open a consistent metadata snapshot on any built-in backend.
     /// Use this reader when multiple lookups or scan pages must share one revision.
     /// For a single application-record batch, use [`Self::get`].
@@ -660,7 +668,7 @@ impl Repository {
     /// The snapshot lasts only for this call; separate calls may see different
     /// revisions. Use [`Self::metadata_reader`] to share a snapshot across calls.
     pub async fn get(&self, keys: &[MetadataKey]) -> Result<Vec<Option<bytes::Bytes>>, Error> {
-        if !self.inner.metadata().supports_metadata_records() {
+        if !self.supports_metadata_records() {
             return Err(MetadataError::UnsupportedMetadata.into_application_error());
         }
         self.inner.metadata().get_records(keys).await.app()
@@ -698,7 +706,7 @@ impl Repository {
     ) -> Result<MetadataCommitResult, Error> {
         let mut mutation =
             MetadataMutation::with_metadata(checks.clone(), changes.clone()).app()?;
-        if !self.inner.metadata().supports_metadata_records() {
+        if !self.supports_metadata_records() {
             if checks
                 .iter()
                 .any(|check| matches!(check, MetadataCheck::Record { .. }))
@@ -971,6 +979,18 @@ impl Repository {
 mod tests {
     use super::*;
     use crate::{BlobId, Digest, Directory, Node, PathComponent};
+
+    #[tokio::test]
+    async fn cache_capability_is_available_before_initialization() {
+        let dir = tempfile::tempdir().unwrap();
+        for repository in [
+            Repository::memory().unwrap(),
+            Repository::local(dir.path()).await.unwrap(),
+        ] {
+            assert!(repository.supports_metadata_records());
+            assert!(crate::Cache::existing(repository).await.unwrap().is_none());
+        }
+    }
 
     struct NoGenerations;
 
