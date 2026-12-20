@@ -9,6 +9,13 @@ impl Cache {
     /// supersedes our observation or installs its token after this delete.
     /// Run repository collection separately to reclaim unreferenced data.
     pub async fn prune_versions(&self) -> Result<usize, Error> {
+        self.prune_versions_up_to(usize::MAX).await
+    }
+
+    /// Attempt at most `limit` conditional deletes of abandoned index tokens.
+    /// A concurrent replacement consumes one attempt and remains untouched.
+    pub async fn prune_versions_up_to(&self, limit: usize) -> Result<usize, Error> {
+        let mut attempts = 0;
         let prefix = metadata_key(format!("{}index/", self.prefix()));
         let reader = self.repository.metadata_reader().await?;
         let mut removed = 0;
@@ -25,6 +32,10 @@ impl Cache {
                 if reader.root(&name).await?.is_some() {
                     continue;
                 }
+                if attempts == limit {
+                    return Ok(removed);
+                }
+                attempts += 1;
                 let checks = vec![
                     MetadataCheck::Root {
                         name,

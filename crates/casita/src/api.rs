@@ -364,6 +364,21 @@ impl<T, E: ApplicationError> ApplicationResult<T> for Result<T, E> {
     }
 }
 
+/// Coordination state at a single ledger revision. A collector may still
+/// be running. These counts are diagnostic and never authorize takeover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CollectionStatus {
+    /// Registered pins, excluding released pins held for collector history.
+    pub active_pins: usize,
+    /// A collector owns the ledger.
+    pub collector_present: bool,
+    /// A logical prune currently fences new payloads.
+    pub prune_pending: bool,
+    /// Unsettled physical deletion batches.
+    pub pending_deletions: usize,
+}
+
 /// Counts selected by a collection preview or removed by collection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -929,6 +944,20 @@ impl Repository {
             .await
             .map_err(|error| Error::classified(error.category(), error))?;
         Ok(output)
+    }
+
+    /// Inspect collection coordination without acquiring a data pin or
+    /// starting a collection. On local storage a later collection under the
+    /// filesystem lock can resume interrupted work.
+    pub async fn collection_status(&self) -> Result<CollectionStatus, Error> {
+        let ledger = self.inner.metadata().pin_store().await.app()?;
+        let inventory = ledger.inventory().await.app()?;
+        Ok(CollectionStatus {
+            active_pins: inventory.pins.len().saturating_sub(inventory.retired.len()),
+            collector_present: inventory.collector.is_some(),
+            prune_pending: inventory.logical_prune.is_some(),
+            pending_deletions: inventory.deletions.len(),
+        })
     }
 
     /// Count unreachable data without deleting it.

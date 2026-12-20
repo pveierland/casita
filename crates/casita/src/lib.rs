@@ -241,8 +241,8 @@ mod api;
 mod cache;
 #[cfg(feature = "native")]
 pub use api::{
-    CollectionReport, Error, IntegrityReport, MetadataReader, Reader, Repository, RetainedReader,
-    VerifiedReader,
+    CollectionReport, CollectionStatus, Error, IntegrityReport, MetadataReader, Reader, Repository,
+    RetainedReader, VerifiedReader,
 };
 #[cfg(feature = "native")]
 pub use cache::timings::CacheTimings;

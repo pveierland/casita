@@ -91,6 +91,22 @@ impl Cache {
     /// Select up to `limit` oldest evictable names to reach a logical byte
     /// budget. A protected root or concurrent changes can leave excess bytes.
     pub async fn plan_eviction(&self, budget: u64, limit: usize) -> Result<CacheEviction, Error> {
+        self.plan_eviction_idle(budget, limit, std::time::Duration::ZERO)
+            .await
+    }
+
+    /// As [`Self::plan_eviction`], but keep bindings whose recorded access
+    /// is younger than `minimum_idle`. Access updates are coalesced for one
+    /// minute, so this is a retention preference, not a reader lease.
+    pub async fn plan_eviction_idle(
+        &self,
+        budget: u64,
+        limit: usize,
+        minimum_idle: std::time::Duration,
+    ) -> Result<CacheEviction, Error> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
         let snapshot = self.repository.metadata_reader().await?;
         let prefix =
             RootName::try_from(self.prefix().trim_end_matches('/')).expect("fixed cache prefix");
@@ -113,7 +129,10 @@ impl Cache {
                     .checked_add(size)
                     .ok_or_else(|| corrupt("cache size overflow"))?;
                 if let Some(policy) = &records[0]
-                    && last_use(policy).is_some()
+                    && let Some(last) = last_use(policy)
+                    && (minimum_idle.is_zero()
+                        || now.saturating_sub(std::time::Duration::from_nanos(last))
+                            >= minimum_idle)
                 {
                     if records[1].as_ref().is_some_and(|token| token.len() != 32) {
                         return Err(corrupt("invalid cache version"));
@@ -213,7 +232,9 @@ mod tests {
             value: Bytes::from_static(&[1, 0, 0, 0, 0, 0, 0, 0, 0]),
         };
         repo.commit(Vec::new(), vec![change]).await.unwrap();
-        let stale = cache.plan_eviction(0, 1).await.unwrap();
+        let idle = std::time::Duration::from_secs(3600);
+        let stale = cache.plan_eviction_idle(0, 1, idle).await.unwrap();
+        assert_eq!(stale.entries(), 1);
         let first = cache.get(key).await.unwrap().unwrap();
         let second = cache.get(key).await.unwrap().unwrap();
         let (a, b) = tokio::try_join!(
@@ -223,6 +244,14 @@ mod tests {
         .unwrap();
         assert_ne!(a, b);
         assert_eq!(stale.apply().await.unwrap(), 0);
+        assert_eq!(
+            cache
+                .plan_eviction_idle(0, 1, idle)
+                .await
+                .unwrap()
+                .entries(),
+            0
+        );
     }
 
     #[tokio::test]
