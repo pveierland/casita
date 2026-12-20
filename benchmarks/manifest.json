@@ -528,7 +528,7 @@
       "kind": "module",
       "target": "benchmarks.suites.cargo_storage",
       "profiles": ["smoke", "standard"],
-      "correctness": ["checked Connect outcomes", "one conditional winner per contended index", "byte-for-byte verified readback"]
+      "correctness": ["checked Connect outcomes", "one conditional winner per contended index", "replayed creates preserve the original bytes", "byte-for-byte verified readback"]
     },
     {
       "id": "cargo-worktrees",

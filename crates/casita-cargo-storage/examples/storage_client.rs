@@ -17,6 +17,7 @@ enum Case {
     Hot,
     Index,
     Contended,
+    Replay,
     Mixed,
 }
 
@@ -56,7 +57,7 @@ fn main() {
     let mut payloads = Vec::new();
     let method = |i: usize| match args.case {
         Case::Read | Case::Hot => "Get",
-        Case::Index | Case::Contended => "PutIf",
+        Case::Index | Case::Contended | Case::Replay => "PutIf",
         Case::Mixed => match i % 4 {
             0 | 2 => "Get",
             1 => "Put",
@@ -71,6 +72,8 @@ fn main() {
             assert_eq!(result.status(), Status::Present);
             assert_eq!(result.size, Some(args.bytes as u64));
             assert_eq!(result.token.is_some(), request.key.starts_with("index/"));
+        } else if matches!(args.case, Case::Replay) {
+            assert_eq!(result.status(), Status::Conflict);
         } else if matches!(args.case, Case::Contended) {
             assert!(matches!(result.status(), Status::Stored | Status::Conflict));
         } else {
@@ -104,6 +107,20 @@ fn main() {
         };
         if (read && i == id) || (matches!(args.case, Case::Present) && i % 10 != 9) {
             invoke("Put", &request);
+        }
+        if matches!(args.case, Case::Replay) {
+            let original = post(endpoint, "PutIf", &request, args.timeout_ms);
+            assert_eq!(
+                TransferResult::decode(original.as_slice())
+                    .unwrap()
+                    .status(),
+                Status::Stored
+            );
+            // Replay a conditional create with different contents. Verify
+            // after timing that only the original value can be read back.
+            let mut replacement = data.clone();
+            replacement[0] ^= 1;
+            fs::write(dir.join("data"), replacement).unwrap();
         }
         if read {
             fs::remove_file(dir.join("data")).unwrap();

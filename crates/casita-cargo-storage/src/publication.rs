@@ -20,9 +20,10 @@ pub struct Queue {
     waiting: Mutex<VecDeque<Pending>>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Committed,
+    Conflict,
     Retry,
 }
 
@@ -64,8 +65,10 @@ impl Queue {
                 }
             }
         };
-        if matches!(outcome, Ok(Outcome::Committed)) {
-            return Ok(CachePublication::Stored);
+        match outcome {
+            Ok(Outcome::Committed) => return Ok(CachePublication::Stored),
+            Ok(Outcome::Conflict) => return Ok(CachePublication::Conflict),
+            Ok(Outcome::Retry) | Err(_) => {}
         }
         // Failed transaction or lost acknowledgement. Resolve each key
         // separately, including a possible committed winner.
@@ -86,32 +89,69 @@ impl Queue {
     async fn publish(cache: &Cache, batch: Vec<Pending>) {
         // Only coalesce requests collected before this operation starts.
         // Exact byte equality binds every caller to the verified input.
-        let indexes = matches!(batch[0].key, CacheKey::Index(_));
+        if matches!(batch[0].key, CacheKey::Index(_)) {
+            Self::publish_indexes(cache, batch).await;
+            return;
+        }
         let mut uploads = Vec::new();
         for request in &batch {
             let upload = (request.key, request.bytes.as_ref());
-            if indexes || !uploads.contains(&upload) {
+            if !uploads.contains(&upload) {
                 uploads.push(upload);
             }
         }
-        // Conditional callers must never share an acknowledgement. Duplicate
-        // keys, even identical bytes, require an independent conflict result.
-        let result = if indexes {
-            cache.create_indexes(&uploads).await
-        } else {
-            cache
-                .put_group(&uploads)
-                .await
-                .map(|()| CachePublication::Stored)
-        };
-        if let Ok(publication) = result {
-            let outcome = match publication {
-                CachePublication::Stored => Outcome::Committed,
-                CachePublication::Conflict => Outcome::Retry,
-            };
+        if cache.put_group(&uploads).await.is_ok() {
             for pending in batch {
-                let _ = pending.committed.send(outcome);
+                let _ = pending.committed.send(Outcome::Committed);
             }
+        }
+    }
+
+    async fn publish_indexes(cache: &Cache, batch: Vec<Pending>) {
+        // A present root is a definitive conflict at this snapshot. Never
+        // stage its replacement or let it force unrelated creates to retry.
+        // Absence is speculative and must still be checked at commit.
+        let Ok(snapshot) = cache.repository().metadata_reader().await else {
+            return;
+        };
+        let mut fresh = Vec::with_capacity(batch.len());
+        let mut duplicates = Vec::new();
+        for pending in batch {
+            if fresh.iter().any(|item: &Pending| item.key == pending.key) {
+                duplicates.push(pending.committed);
+                continue;
+            }
+            match snapshot.root(&cache.root_name(pending.key)).await {
+                Ok(Some(_)) => {
+                    let _ = pending.committed.send(Outcome::Conflict);
+                }
+                Ok(None) => fresh.push(pending),
+                Err(_) => return,
+            }
+        }
+        drop(snapshot);
+        if fresh.is_empty() {
+            return;
+        }
+        let uploads: Vec<_> = fresh.iter().map(|p| (p.key, p.bytes.as_ref())).collect();
+        let Ok(publication) = cache.create_indexes(&uploads).await else {
+            // No acknowledgement after an ambiguous failure.
+            return;
+        };
+        let outcome = match publication {
+            CachePublication::Stored => Outcome::Committed,
+            CachePublication::Conflict => Outcome::Retry,
+        };
+        for pending in fresh {
+            let _ = pending.committed.send(outcome);
+        }
+        // Only the selected create can win. A concurrent write that
+        // rejected the transaction requires independent checks for all.
+        for duplicate in duplicates {
+            let _ = duplicate.send(match publication {
+                CachePublication::Stored => Outcome::Conflict,
+                CachePublication::Conflict => Outcome::Retry,
+            });
         }
     }
 
@@ -214,6 +254,40 @@ mod tests {
             CachePublication::Conflict
         );
         assert!(cache.get(c).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn replay_and_duplicate_creates_do_not_split_fresh_publication() {
+        let cache = Cache::open(casita::Repository::memory().unwrap())
+            .await
+            .unwrap();
+        cache
+            .put_if([1; 32], None, 3, &mut &b"old"[..])
+            .await
+            .unwrap();
+        let old = CacheKey::Index([1; 32]);
+        let version = cache.get(old).await.unwrap().unwrap().version;
+        let mut batch = Vec::new();
+        let mut replies = Vec::new();
+        for id in [1, 2, 2, 3] {
+            let (committed, reply) = oneshot::channel();
+            batch.push(Pending {
+                key: CacheKey::Index([id; 32]),
+                bytes: bytes::Bytes::from_static(b"new"),
+                committed,
+            });
+            replies.push(reply);
+        }
+        let (_, timings) = casita::CacheTimings::measure(Queue::publish(&cache, batch)).await;
+        assert_eq!(timings.commits, 1);
+        use Outcome::{Committed, Conflict};
+        for (reply, expected) in replies
+            .into_iter()
+            .zip([Conflict, Committed, Conflict, Committed])
+        {
+            assert_eq!(reply.await.unwrap(), expected);
+        }
+        assert_eq!(cache.get(old).await.unwrap().unwrap().version, version);
     }
 
     #[tokio::test]

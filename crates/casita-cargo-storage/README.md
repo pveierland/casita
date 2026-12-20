@@ -85,14 +85,23 @@ Run administrative commands locally against an existing cache. They do not
 bind a socket or extend the storage protocol.
 
 ```console
+casita-cargo-storage --repository /srv/storage status
 casita-cargo-storage --repository /srv/storage health
+casita-cargo-storage --repository /srv/storage maintain --max-bytes 1073741824
+casita-cargo-storage --repository /srv/storage maintain --max-bytes 1073741824 --limit 128 --min-idle-secs 3600 --apply
 casita-cargo-storage --repository /srv/storage evict --max-bytes 1073741824 --limit 100
 casita-cargo-storage --repository /srv/storage evict --max-bytes 1073741824 --limit 100 --apply
 casita-cargo-storage --repository /srv/storage collect
 casita-cargo-storage --repository /srv/storage collect --apply
 ```
 
-Health audits the repository and summarizes cache payload bytes without
+Status reports the same repository identity clients see, logical occupancy,
+and collection state without reading payloads. Check active pins, collector
+ownership, pending deletion batches and the prune fence before maintenance.
+These observations may change as other worktrees run.
+
+Health counts corrupt, collectible and unchecked findings separately.
+It audits the repository and summarizes cache payload bytes without
 printing names. It checks immutable bindings against payload digests and
 requires a valid version token for each live index. The repository audit
 and cache inspection use separate snapshots. Logical occupancy counts
@@ -100,6 +109,19 @@ aliases, unique bytes count each payload once and shared bytes are also
 reachable through permanent roots. Reclaimable bytes exclude all other
 roots. Active readers can delay physical recovery. Compression, chunk
 sharing, packing and metadata affect disk usage.
+
+For scheduled retention, `maintain` previews the oldest eligible roots.
+Its default idle window is one hour, based on recorded access. Set
+`--min-idle-secs 0` to include recent entries. Applying a pass limits
+root removals and orphan index version deletion attempts to 128 each by
+default, then tries one repository-wide collection. The limit does not
+bound scan or collection work. Check `over_budget_bytes` after each pass.
+A deferred collection can be retried with `collect --apply`. Use this
+command first after an interrupted local prune so that collection can
+resume under the filesystem lock before pruning orphan index versions.
+If the repository fails to open or health reports corruption, stop writers
+and preserve it for diagnosis. Restore a verified backup or start fresh.
+Never delete the catalog or pin ledger by hand.
 
 Eviction defaults to a preview. Applying it checks each selected binding
 before removal. Recent access updates are coalesced over a minute on

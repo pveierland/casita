@@ -151,7 +151,7 @@ repository. Wall time includes thread startup and socket setup, excludes input
 preparation and byte-for-byte readback. CPU includes both processes, setup and
 verification. Successful samples require every RPC to meet the service budget.
 
-The smoke profile checks all six workloads. The standard profile includes
+The smoke profile checks every workload. The standard profile includes
 concurrency below, at and above the 16 active requests per direction, and sizes
 on both sides of the staging, read-ahead and download buffer boundaries.
 
@@ -163,6 +163,17 @@ on both sides of the staging, read-ahead and download buffer boundaries.
 | read | Get each preloaded object once |
 | hot | Get one preloaded object into separate private directories |
 | index | Create separate opaque indexes with absent expectations |
+| replay | Retry absent-only creates for preloaded indexes with different bytes |
+| contended | Race to create the same index with one winner per round |
+| mixed | Interleave reads, immutable writes and conditional creates |
+
+For replay, seeding and readback are untimed. The client requires a conflict
+for every retry and verifies the original contents after all workers finish.
+Use the same client for both service builds and compare fresh creates too.
+
+```sh
+python3 -m benchmarks.cli run cargo-storage --case replay --workers 4 --rounds 16 --bytes 4096 --repetitions 3 --output replay.json
+```
 
 For example, to compare staging and repository devices, use a writable tmpfs
 mount for one of the two runs. The same pair of prebuilt binaries can be

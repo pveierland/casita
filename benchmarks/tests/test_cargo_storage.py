@@ -36,6 +36,18 @@ class StorageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 summarize("hot", 8, 2, 1, elapsed, invalid)
 
+    def test_replay_requires_a_matching_seed_and_conflict(self):
+        caps = dict(method="GetCapabilities", error=None)
+        seed = dict(method="PutIf", key="index/a", error=None, bytes=8, outcome="STATUS_STORED")
+        conflict = dict(seed, outcome="STATUS_CONFLICT")
+        check = dict(method="Get", error=None)
+        elapsed = dict(samples_ns=[1000], wall_ns=1000)
+        summarize("replay", 8, 1, 1, elapsed, [caps, seed, conflict, check])
+        for invalid in ([caps, seed, seed, check], [caps, conflict, conflict, check],
+                        [caps, seed, dict(conflict, key="index/b"), check]):
+            with self.assertRaises(ValueError):
+                summarize("replay", 8, 1, 1, elapsed, invalid)
+
     def test_contended_indexes_require_one_winner(self):
         caps = dict(method="GetCapabilities", error=None)
         win = dict(method="PutIf", key="index/a", error=None, bytes=8, outcome="STATUS_STORED")

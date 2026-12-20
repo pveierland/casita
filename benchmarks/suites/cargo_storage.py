@@ -11,7 +11,7 @@ import threading
 
 from .cargo_worktrees import Provider, monitor, sha256
 
-CASES = ("new", "present", "duplicate", "read", "hot", "index", "mixed", "contended")
+CASES = ("new", "present", "duplicate", "read", "hot", "index", "mixed", "contended", "replay")
 
 
 def binaries(*options):
@@ -40,9 +40,12 @@ def process_io(pid):
 def summarize(case, size, workers, rounds, result, calls):
     count = workers * rounds
     read = case in {"read", "hot"}
-    method = "Get" if read else "PutIf" if case in ("index", "contended") else "Put"
+    method = "Get" if read else "PutIf" if case in ("index", "contended", "replay") else "Put"
     # Negotiation, seed writes, timed transfers and one checking read per write.
     seed = {"hot": 1, "read": count, "present": count - count // 10}.get(case, 0)
+    seed_method = "Put"
+    if case == "replay":
+        seed, seed_method = count, "PutIf"
     planned = [method] * count
     if case == "mixed":
         planned = [("Get", "Put", "Get", "PutIf")[i % 4] for i in range(count)]
@@ -51,11 +54,17 @@ def summarize(case, size, workers, rounds, result, calls):
     methods = [c["method"] for c in calls]
     start = 1 + seed
     timed = calls[start:start + count]
-    if (methods[:start] != ["GetCapabilities"] + ["Put"] * seed
+    if (methods[:start] != ["GetCapabilities"] + [seed_method] * seed
             or sorted(methods[start:start + count]) != sorted(planned)
             or methods[start + count:] != ["Get"] * checks
             or any(c["error"] for c in calls) or len(result["samples_ns"]) != count):
         raise ValueError("incomplete sample")
+    if case == "replay":
+        seeded = calls[1:start]
+        if (any(c["outcome"] != "STATUS_STORED" or c["bytes"] != size for c in seeded)
+                or len({c["key"] for c in seeded}) != count
+                or sorted(c["key"] for c in seeded) != sorted(c["key"] for c in timed)):
+            raise ValueError("replay requires a successful create for each timed key")
     if case == "contended":
         winners = [call["key"] for call in timed if call["outcome"] == "STATUS_STORED"]
         if len(winners) != rounds or len(set(winners)) != rounds:
@@ -64,7 +73,7 @@ def summarize(case, size, workers, rounds, result, calls):
             raise ValueError("index without a winner")
     for call in timed:
         expected = "STATUS_PRESENT" if call["method"] == "Get" else "STATUS_STORED"
-        if case == "contended" and call["outcome"] == "STATUS_CONFLICT":
+        if case == "replay" or (case == "contended" and call["outcome"] == "STATUS_CONFLICT"):
             expected = "STATUS_CONFLICT"
         if call["bytes"] != size or call["outcome"] != expected:
             raise ValueError("inconsistent transfer accounting")
@@ -112,7 +121,7 @@ def matrix(profile):
         return [(case, 4096, 2, 2) for case in CASES]
     cases = [(case, 4096, workers, 10)
              for case in CASES for workers in (1, 4, 16, 17)]
-    cases.extend(("index", size, 4, 16) for size in (65536, 65537))
+    cases.extend((case, size, 4, 16) for case in ("index", "replay") for size in (65536, 65537))
     cases.extend(("mixed", 4096, workers, 128) for workers in (3, 8))
     cases.extend(("hot", 4096, workers, 64) for workers in (16, 17, 32))
     cases.extend((case, size, 8, 16) for case in ("duplicate", "new")
