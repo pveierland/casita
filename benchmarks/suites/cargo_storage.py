@@ -116,7 +116,7 @@ def matrix(profile):
     cases.extend((case, size, 8, 16) for case in ("duplicate", "new")
                  for size in (65536, 65537, 262144, 262145))
     cases.extend((case, size, 1, 10) for case in ("new", "hot")
-                 for size in (8192, 8193, 65536, 65537, 262144, 262145, 524288, 524289, 1048576))
+                 for size in (8192, 8193, 65536, 65537, 262144, 262145, 524288, 524289, 1048576, 1048577, 4194304))
     return cases
 
 

@@ -29,6 +29,7 @@ use wire::{Access, Capabilities, Offer, Transfer};
 const MAX_UPLOADS: usize = 16;
 const MAX_FRAME: usize = 65536;
 const MAX_MS: u64 = 200;
+const BUFFERED_UPLOAD: u64 = 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Service {
@@ -310,6 +311,12 @@ impl Service {
                 if publication::should_group(upload.size, active) {
                     let bytes = upload.read_exact().await?;
                     self.publications.put(&self.cache, key, bytes).await?;
+                } else if upload.size <= BUFFERED_UPLOAD {
+                    // One blocking read including the EOF probe. Keep these
+                    // larger inputs out of the queue for small transactions.
+                    let size = upload.size;
+                    let bytes = upload.read_exact().await?;
+                    self.cache.put(key, size, &mut bytes.as_slice()).await?;
                 } else {
                     // Amortize blocking file reads while the repository streams
                     // and verifies the payload in its own bounded chunks.

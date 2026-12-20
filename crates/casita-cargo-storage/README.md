@@ -111,3 +111,10 @@ cargo test -p casita --features s3 --lib cache_requires_application_records
 
 The second command uses the remote metadata implementation with an in-memory
 object store. It makes no claim about network throughput or availability.
+
+The service caps each Connect call at 200 ms and respects shorter client
+deadlines. Queueing consumes this budget. Immutable uploads through 256 KiB
+can share a transaction up to 1 MiB. Through 1 MiB the service checks the
+staged length and EOF in one blocking job. Larger files stream with a 512 KiB
+buffer. A deadline error can race a durable commit. Recheck the index version
+before retrying a conditional change.

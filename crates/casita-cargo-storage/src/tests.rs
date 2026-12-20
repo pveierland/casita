@@ -432,3 +432,62 @@ async fn downloaded_files_are_independent() {
     read(&left).await.unwrap();
     assert_eq!(fs::read(&path).unwrap(), data);
 }
+
+#[tokio::test]
+async fn buffered_and_streamed_uploads_require_the_complete_digest() {
+    let cache = Cache::open(casita::Repository::memory().unwrap())
+        .await
+        .unwrap();
+    let service = Service::writable(cache);
+    let temp = private();
+    let path = temp.path().join("data");
+    for size in [BUFFERED_UPLOAD, BUFFERED_UPLOAD + 1] {
+        let bytes = vec![42; size as usize];
+        let request = Transfer {
+            repository: service.repository(),
+            key: format!("object/{}", blake3::hash(&bytes)),
+            staging: temp.path().to_str().unwrap().into(),
+            expected_token: None,
+        };
+        fs::write(&path, vec![41; bytes.len()]).unwrap();
+        assert!(
+            service
+                .stage(Operation::Put, request.clone())
+                .await
+                .is_err()
+        );
+        fs::write(&path, &bytes).unwrap();
+        service
+            .stage(Operation::Put, request.clone())
+            .await
+            .unwrap();
+        fs::remove_file(&path).unwrap();
+        service.stage(Operation::Get, request).await.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[tokio::test]
+async fn deadline_includes_admission_before_opening_the_upload() {
+    let cache = Cache::open(casita::Repository::memory().unwrap())
+        .await
+        .unwrap();
+    let service = Service::writable(cache);
+    let _busy = service.uploads.acquire_many(16).await.unwrap();
+    let request = Transfer {
+        repository: service.repository(),
+        key: format!("object/{}", hex([42; 32])),
+        staging: String::new(),
+        expected_token: None,
+    };
+    let response = call(
+        &service,
+        "cargo.storage.v1.StorageService/Put",
+        &request.encode_to_vec(),
+        "1",
+        "application/proto",
+        10,
+    )
+    .await;
+    assert!(response.starts_with(b"HTTP/1.1 504"));
+}

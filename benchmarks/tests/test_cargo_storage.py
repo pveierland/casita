@@ -11,7 +11,7 @@ class StorageTests(unittest.TestCase):
         self.assertIn("cargo-storage", {entry["id"] for entry in cli.entrypoints()})
         self.assertEqual(set(CASES), {row[0] for row in matrix("smoke")})
         sizes = {row[1] for row in matrix("standard")}
-        for threshold in (8192, 65536, 262144, 524288):
+        for threshold in (8192, 65536, 262144, 524288, 1048576):
             self.assertTrue({threshold, threshold + 1} <= sizes)
         with tempfile.TemporaryDirectory() as root:
             for name in ("storage_client", "casita-cargo-storage"):
