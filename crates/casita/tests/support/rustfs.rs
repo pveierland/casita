@@ -21,12 +21,23 @@ impl Rustfs {
             .unwrap()
             .local_addr()
             .unwrap();
+        let child = Self::spawn(&data, address);
+        let mut fixture = Self {
+            child,
+            address,
+            data,
+        };
+        fixture.await_ready();
+        fixture
+    }
+
+    fn spawn(data: &tempfile::TempDir, address: SocketAddr) -> Child {
         let console = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap();
         let log = std::fs::File::create(data.path().join("rustfs.log")).unwrap();
-        let child = Command::new("rustfs")
+        Command::new("rustfs")
             .arg("server")
             .arg(data.path().join("objects"))
             .arg("--address")
@@ -38,25 +49,33 @@ impl Rustfs {
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log))
             .spawn()
-            .expect("rustfs from devenv.nix must start");
-        let mut fixture = Self {
-            child,
-            address,
-            data,
-        };
+            .expect("rustfs from devenv.nix must start")
+    }
+
+    // Only the service fault-injection test restarts this shared fixture.
+    #[allow(dead_code)]
+    pub fn disconnect(&mut self, while_offline: impl FnOnce()) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        while_offline();
+        self.child = Self::spawn(&self.data, self.address);
+        self.await_ready();
+    }
+
+    fn await_ready(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
-            if fixture.ready() {
-                return fixture;
+            if self.ready() {
+                return;
             }
-            if fixture.child.try_wait().unwrap().is_some() {
+            if self.child.try_wait().unwrap().is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
         panic!(
             "RustFS did not become ready: {}",
-            std::fs::read_to_string(fixture.data.path().join("rustfs.log")).unwrap()
+            std::fs::read_to_string(self.data.path().join("rustfs.log")).unwrap()
         );
     }
 

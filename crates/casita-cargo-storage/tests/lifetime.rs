@@ -271,3 +271,82 @@ fn remote_selection_rejects_incomplete_or_ambiguous_configuration() {
         assert_eq!(output.status.code(), Some(2));
     }
 }
+
+#[cfg(feature = "s3")]
+#[test]
+fn remote_outage_restart_and_competing_evictions() {
+    let mut fixture = rustfs::Rustfs::start();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(fixture.create_bucket());
+    let root = private();
+    let first = root.path().join("first");
+    let server = start_remote(&fixture, "first", &first);
+    let offer = Offer {
+        max_message_bytes: 65536,
+        max_token_bytes: 64,
+    };
+    let identity = |socket: &Path| {
+        Capabilities::decode(post(socket, "GetCapabilities", &offer, 2000).as_slice())
+            .unwrap()
+            .repository
+    };
+    let repository = identity(&first);
+    let request = |stage: &Path| Transfer {
+        repository: repository.clone(),
+        key: format!("index/{}", "e".repeat(64)),
+        staging: stage.to_str().unwrap().to_owned(),
+        expected_token: None,
+    };
+    let upload = private();
+    fs::write(upload.path().join("data"), b"published").unwrap();
+    assert_eq!(
+        transfer(&first, "PutIf", &request(upload.path()), 2000).status(),
+        Status::Stored
+    );
+    // Drop all live S3 connections. A transport failure must not look like
+    // a miss or leave a successful staging file behind. The service stays up.
+    let download = private();
+    fixture.disconnect(|| {
+        let response = common::exchange(&first, "Get", &request(download.path()), 200);
+        assert!(
+            response.starts_with(b"HTTP/1.1 5"),
+            "{}",
+            String::from_utf8_lossy(&response)
+        );
+        assert!(!download.path().join("data").exists());
+    });
+    let get = |socket: &Path, dir: &Path| transfer(socket, "Get", &request(dir), 2000);
+    let hit = get(&first, download.path());
+    assert_eq!(hit.status(), Status::Present);
+    assert_eq!(
+        fs::read(download.path().join("data")).unwrap(),
+        b"published"
+    );
+    assert!(hit.token.is_some());
+    drop(server);
+    let second = root.path().join("second");
+    let _restarted = start_remote(&fixture, "second", &second);
+    assert_eq!(identity(&second), repository);
+    let stage = private();
+    assert_eq!(get(&second, stage.path()).token, hit.token);
+    assert_eq!(fs::read(stage.path().join("data")).unwrap(), b"published");
+    let operators = ["operator-1", "operator-2"].map(|writer| {
+        remote_command(&fixture, writer)
+            .args(["evict", "--max-bytes", "0", "--apply"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let mut removed = 0;
+    for process in operators {
+        let output = process.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        removed += report["removed"].as_u64().unwrap();
+    }
+    assert_eq!(removed, 1);
+    assert_eq!(get(&second, private().path()).status(), Status::Missing);
+}
