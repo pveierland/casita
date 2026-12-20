@@ -513,6 +513,15 @@
       "correctness": ["private linked library", "runtime identity", "fresh no-op"]
     },
     {
+      "id": "cargo-storage-s3",
+      "suite_id": "repository-e2e",
+      "title": "Cargo storage socket latency with a shared RustFS repository",
+      "kind": "module",
+      "target": "benchmarks.suites.cargo_storage_s3",
+      "profiles": ["smoke", "standard"],
+      "correctness": ["checked Connect outcomes", "byte-for-byte verified readback", "independent cache audit"]
+    },
+    {
       "id": "cargo-storage",
       "suite_id": "repository-e2e",
       "title": "Cargo storage socket throughput, mixed workloads and latency",

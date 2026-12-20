@@ -34,21 +34,24 @@ async fn main() {
     }
     let tracked_ns = start.elapsed().as_nanos();
     assert_eq!(writes, 0);
+    let limit: usize = std::env::args()
+        .nth(2)
+        .map_or(32, |value| value.parse().unwrap());
     let start = Instant::now();
-    let plan = cache.plan_eviction(0, 32).await.unwrap();
+    let plan = cache.plan_eviction(0, limit).await.unwrap();
     let selection_ns = start.elapsed().as_nanos();
-    assert_eq!(plan.entries(), count.min(32));
+    assert_eq!(plan.entries(), count.min(limit));
     let start = Instant::now();
     let released = plan.apply().await.unwrap();
     let apply_ns = start.elapsed().as_nanos();
-    assert_eq!(released, count.min(32));
+    assert_eq!(released, count.min(limit));
     assert_eq!(
         cache.occupancy().await.unwrap().entries,
         (count - released) as u64
     );
     println!(
         "{}",
-        serde_json::json!({"roots":count,"selection_ns":selection_ns,"apply_ns":apply_ns,
+        serde_json::json!({"roots":count,"limit":limit,"selection_ns":selection_ns,"apply_ns":apply_ns,
         "ordinary_touch_ns":touch_ns,"tracked_ns":tracked_ns,"ordinary_writes":32,"tracked_writes":writes,"released":released})
     );
 }

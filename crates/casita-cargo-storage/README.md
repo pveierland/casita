@@ -45,7 +45,7 @@ dedicated prefix, each with a distinct writer name.
 
 ```sh
 target/release/casita-cargo-storage --s3-bucket "$BUCKET" \
-    --s3-prefix cargo/team --s3-writer worker-1 --endpoint "$CARGO_STORAGE_ENDPOINT"
+    --s3-prefix cargo/team --s3-writer worker-1 --max-timeout-ms 2000 --endpoint "$CARGO_STORAGE_ENDPOINT"
 ```
 
 The same three S3 options select the repository for administration.
@@ -131,7 +131,7 @@ cargo test -p casita --features s3 --lib cache_identity_survives
 The second command uses the remote metadata implementation with an in-memory
 object store. It makes no claim about network throughput or availability.
 
-The service caps each Connect call at 200 ms and respects shorter client
+By default the service caps Connect calls at 200 ms and respects shorter client
 deadlines. Queueing consumes this budget. Immutable uploads through 256 KiB
 can share a transaction up to 1 MiB. Through 1 MiB the service checks the
 staged length and EOF in one blocking job. Larger files stream with a 512 KiB
@@ -146,3 +146,95 @@ and HTTP connections are separate costs. The upload directory closes once
 the service has checked and opened the file. A completed download releases
 the verified stream before any policy refresh. A writable service skips
 repeated policy checks for the same binding for up to one second.
+
+### Shared storage operating limits
+
+Use a dedicated prefix in an existing bucket with strongly consistent reads
+and conditional writes. Keep object lifecycle rules away from live repository
+objects. Restrict the service principal to the trusted bucket and prefix with
+permissions to list, read, create, update and delete repository objects.
+The repository stores executable build outputs. Keep unrelated trust domains
+in separate repositories with independently controlled access.
+
+Upgrade every reader, writer and maintenance process before writing records.
+A nonempty application map selects the v5 checkpoint format. Older runners
+reject that checkpoint, including a cumulative tail that references it. New
+runners continue to read v3 and v4 repositories. Each application update rewrites
+the encoded map. The 32 MiB limit includes key and namespace bytes, values,
+three 64-bit lengths per record and the 64-bit count. Expect checkpoint cost
+to grow with the total retained record set. Monitor entry counts with
+`health` and run `evict --max-bytes N --limit 128` before applying with
+`--apply`. Eviction releases unchanged bindings. A later `collect --apply`
+can reclaim data after active readers release their holds. Logical bytes
+are independent of encoded record sizes, pack overhead and WAL history.
+
+Set `--max-timeout-ms` to an integer from 1 to 5000 to override the server
+ceiling. Every operation respects the shorter of the client deadline and
+server ceiling. A multi-object restore also needs a sufficient overall
+prefetch budget. For the shared storage example, add these settings to the
+trusted Cargo home configuration of a client supporting both timeouts.
+
+```toml
+[storage]
+request-timeout-ms = 2000
+prefetch-timeout-ms = 5000
+```
+
+These settings can lengthen fallback during outages. A timeout can leave a
+submitted publication committed. Re-read the index and its token before
+retrying. Do not interpret backend errors as authoritative misses. Use
+foreground startup, fast local staging and a low-latency connection to the
+object store. Stop accepting requests and allow SIGTERM shutdown to flush
+leases before routine maintenance. After a crash or prolonged partition,
+consult the [shared repository maintenance guide](../../docs/src/content/docs/guides/s3-maintenance.md)
+before reclaiming abandoned holds.
+
+### Reproduce the shared storage checks
+
+Run from the repository root with RustFS on PATH. Each invocation starts
+a private loopback server and creates a disposable bucket.
+
+```sh
+cargo test -p casita-cargo-storage --features s3 --test lifetime remote_
+cargo test -p casita --features s3 --test s3_application_api
+benchmark run cargo-storage-s3 --profile smoke --output smoke.json
+benchmark run cargo-storage-s3 --profile standard --repetitions 3 --output standard.json
+```
+
+To include a Cargo build, append `--cargo /absolute/path/to/cargo` to the
+smoke command. This requires a client with `-Zbuild-cache`, both timeout
+settings above and `storage.build-cache-wait`. The check allows publication
+to drain for up to 180 seconds. Run `--request-timeout-ms 200` to exercise
+the default request deadline instead of the 2000 ms shared profile. The publisher compiles a dependency from an
+isolated local registry. The consumer uses a new Cargo home, checkout and
+target directory after restarting the service at the same socket. The check
+requires the committed index, correct linked output and no dependency
+compilation in the consumer.
+
+The benchmark uses a fresh prefix for each case, checks every transfer,
+then audits entry count and logical bytes in a new process. Samples include
+per-operation durations, request metrics, process usage and lifecycle times.
+The standard matrix covers one and two callers and both sides of buffer
+boundaries. Loopback results exclude WAN latency, provider throttling and
+real deployment credentials. Measure those separately before deployment.
+
+#### Loopback qualification
+
+One standard run used the release service and socket client on a loaded
+Linux host with Rust 1.99.1, RustFS 1.0.1 and a 2000 ms request budget.
+All 28 isolated cases passed readback and independent repository audits.
+Of 120 timed transfers, 55 took longer than the default 200 ms. The longest
+took 1404 ms with two index writers. These observations include scheduler
+and filesystem delays. They establish a reason to measure deployment
+deadlines locally. They do not establish an S3 latency guarantee.
+
+| 4096-byte operation | One caller, ops/s | Two callers, ops/s |
+|---|---:|---:|
+| New immutable put | 3.6 | 4.4 |
+| Distinct reads | 10.6 | 11.6 |
+| Repeated read | 9.7 | 18.6 |
+| Conditional index create | 5.3 | 2.2 |
+
+Each caller made five timed requests in these cases. The remaining cases
+used three requests per size and operation. Use multiple repetitions on
+an idle, representative host before drawing performance conclusions.

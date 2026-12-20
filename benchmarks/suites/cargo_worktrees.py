@@ -116,12 +116,14 @@ class Provider:
             return [json.loads(line) for line in self.metrics.read_text().splitlines()]
         return []
 
-    def start(self, *args):
+    def start(self, *args, repository_args=None, env=None):
         if self.mode != "persistent":
             return
         start = time.monotonic()
+        if repository_args is None:
+            repository_args = ["--repository", self.repo]
         self.process = subprocess.Popen([self.service, "--endpoint", self.endpoint,
-                                         "--repository", self.repo, *self.metrics_args(), *args])
+                                         *repository_args, *self.metrics_args(), *args], env=env)
 
         while not self.endpoint.exists():
             if self.process.poll() is not None or time.monotonic() - start > 10:

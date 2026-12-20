@@ -14,9 +14,9 @@ from .cargo_worktrees import Provider, monitor, sha256
 CASES = ("new", "present", "duplicate", "read", "hot", "index", "mixed", "contended")
 
 
-def binaries():
+def binaries(*options):
     command = ["cargo", "build", "--release", "-p", "casita-cargo-storage",
-               "--bin", "casita-cargo-storage", "--example", "storage_client"]
+               "--bin", "casita-cargo-storage", "--example", "storage_client", *options]
     if Path("Cargo.lock").exists():
         command.append("--locked")
     subprocess.run(command, check=True)
@@ -75,7 +75,7 @@ def summarize(case, size, workers, rounds, result, calls):
                 ops_s=rate, bytes_s=rate * size, **latency, **result)
 
 
-def sample(service, client, case, size, workers, rounds, repository_parent):
+def sample(service, client, case, size, workers, rounds, repository_parent, *, repository_args=None, env=None, client_args=()):
     # Keep the socket path below sockaddr_un even with a deep runner TMPDIR.
     short = "/tmp" if len(os.fsencode(tempfile.gettempdir())) > 74 else None
     with tempfile.TemporaryDirectory(dir=short) as temp, \
@@ -85,20 +85,21 @@ def sample(service, client, case, size, workers, rounds, repository_parent):
         usage = {"cargo": {}, "service": {}}
         start = cpu()
         try:
-            provider.start()
+            provider.start(repository_args=repository_args, env=env)
             before = process_io(provider.process.pid)
             done = threading.Event()
             sampler = threading.Thread(target=monitor, args=(done, None, provider, usage))
             sampler.start()
             try:
                 result = json.loads(subprocess.check_output([
-                    client, provider.endpoint, case, str(size), str(workers), str(rounds)]))
+                    client, provider.endpoint, case, str(size), str(workers), str(rounds), *client_args]))
             finally:
                 done.set()
                 sampler.join()
             after = process_io(provider.process.pid)
         finally:
             provider.stop()
+        result["lifecycle"] = provider.events
         result["total_cpu_s"] = cpu() - start
         result["service_io"] = {k: after[k] - before[k] for k in before.keys() & after.keys()}
         result["service_usage"] = usage["service"]

@@ -21,10 +21,12 @@ def main(argv=None):
     counts = [31, 32, 33]
     if args.profile == "standard":
         counts.extend([1023, 1024, 1025, 4096])
+    cases = [(count, 32) for count in counts]
+    cases.extend((count, count) for count in (127, 128, 129))
     samples = []
     for _ in range(args.repetitions):
-        for count in counts:
-            result = subprocess.check_output([*command, str(count)], text=True)
+        for count, limit in cases:
+            result = subprocess.check_output([*command, str(count), str(limit)], text=True)
             samples.append(json.loads(result))
     args.output.write_text(json.dumps({"samples": samples}, indent=2) + "\n")
     return 0

@@ -46,3 +46,13 @@ class StorageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 summarize("contended", 8, 2, 1, elapsed, [caps, win, other, check, check])
         summarize("contended", 8, 2, 1, elapsed, [caps, win, lose, check, check])
+
+    def test_remote_uses_its_own_build_and_preserves_boundaries(self):
+        from benchmarks.suites.cargo_storage_s3 import matrix as remote_cases
+        self.assertIn("cargo-storage-s3", {entry["id"] for entry in cli.entrypoints()})
+        self.assertEqual(runner.suite_arguments("cargo-storage-s3", Path("."), "smoke", 2),
+                         ["--profile", "smoke", "--repetitions", "2"])
+        for case in ("new", "hot"):
+            sizes = {size for kind, size, _, _ in remote_cases("standard") if kind == case}
+            for threshold in (8192, 65536, 262144, 524288, 1048576):
+                self.assertTrue({threshold, threshold + 1} <= sizes)
