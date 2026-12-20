@@ -4,6 +4,7 @@
 
 #[cfg(test)]
 mod generation;
+mod hints;
 mod metrics;
 mod publication;
 mod staging;
@@ -33,6 +34,7 @@ pub struct Service {
     cache: Cache,
     uploads: Arc<tokio::sync::Semaphore>,
     downloads: Arc<tokio::sync::Semaphore>,
+    hints: Arc<hints::Hints>,
     publications: Arc<publication::Queue>,
     access: Access,
     metrics: Option<Arc<File>>,
@@ -181,6 +183,7 @@ impl Service {
     pub fn new(cache: Cache) -> Self {
         Self {
             cache: cache.with_read_reuse(),
+            hints: Arc::default(),
             publications: Arc::default(),
             uploads: Arc::new(tokio::sync::Semaphore::new(16)),
             downloads: Arc::new(tokio::sync::Semaphore::new(16)),
@@ -192,6 +195,7 @@ impl Service {
     pub fn writable(cache: Cache) -> Self {
         Self {
             cache: cache.with_read_reuse(),
+            hints: Arc::default(),
             publications: Arc::default(),
             uploads: Arc::new(tokio::sync::Semaphore::new(16)),
             downloads: Arc::new(tokio::sync::Semaphore::new(16)),
@@ -278,11 +282,15 @@ impl Service {
                     return Err(Error::Backend);
                 }
                 metrics::downloaded(copied, start.elapsed());
-                if matches!(self.access, Access::ReadWrite) {
+                let binding = (key, hit.version);
+                let now = Instant::now();
+                if matches!(self.access, Access::ReadWrite) && !self.hints.recent(binding, now) {
                     // Limit time spent refreshing retention metadata. Keep the
                     // staging guard armed if the caller cancels during this wait.
                     let hint = self.cache.record_access(key, &hit);
-                    let _ = timeout(Duration::from_millis(5), hint).await;
+                    if let Ok(Ok(_)) = timeout(Duration::from_millis(5), hint).await {
+                        self.hints.checked(binding, now);
+                    }
                 }
                 download.finish();
                 Ok(TransferResult {
