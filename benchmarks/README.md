@@ -3341,3 +3341,14 @@ subsequent physical pack corruption. Those audits are outside timing. The suite
 is included in `benchmark all` and accepts an immutable `--probe-binary` with
 `--no-build`. This controlled wait model is not a paced Relay, cold-cache,
 provider-capacity, or device/network qualification.
+
+### Sustained Cargo storage traffic
+
+Run `benchmark run cargo-storage --case mixed --workers 3 --rounds 128 --bytes 4096`.
+This models overlapping producer and consumer traffic from Cargo worktree builds.
+For every four operations two read distinct seeded objects, one publishes a new
+object and one creates an index conditionally. This is a controlled ratio, not
+a trace replay. Three workers rotate roles while eight maintain separate roles.
+Standard runs include both. Setup and full byte and token presence checks are
+outside the measured interval. The report retains timed service calls in
+completion order and client latency samples in worker order.

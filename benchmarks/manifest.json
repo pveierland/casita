@@ -515,7 +515,7 @@
     {
       "id": "cargo-storage",
       "suite_id": "repository-e2e",
-      "title": "Cargo storage socket throughput and latency",
+      "title": "Cargo storage socket throughput, mixed workloads and latency",
       "kind": "module",
       "target": "benchmarks.suites.cargo_storage",
       "profiles": ["smoke", "standard"],

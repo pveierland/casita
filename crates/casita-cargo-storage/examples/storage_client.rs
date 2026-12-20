@@ -16,6 +16,7 @@ enum Case {
     Read,
     Hot,
     Index,
+    Mixed,
 }
 
 #[derive(clap::Parser)]
@@ -49,25 +50,34 @@ fn main() {
         .unwrap();
     let mut requests = Vec::new();
     let mut payloads = Vec::new();
-    let read = matches!(args.case, Case::Read | Case::Hot);
-    let put = if matches!(args.case, Case::Index) {
-        "PutIf"
-    } else {
-        "Put"
+    let method = |i: usize| match args.case {
+        Case::Read | Case::Hot => "Get",
+        Case::Index => "PutIf",
+        Case::Mixed => match i % 4 {
+            0 | 2 => "Get",
+            1 => "Put",
+            _ => "PutIf",
+        },
+        _ => "Put",
     };
-    let kind = if put == "PutIf" { "index" } else { "object" };
     let invoke = |method, request: &Transfer| {
         let body = post(endpoint, method, request);
         let result = TransferResult::decode(body.as_slice()).unwrap();
         if method == "Get" {
             assert_eq!(result.status(), Status::Present);
             assert_eq!(result.size, Some(args.bytes as u64));
-            assert_eq!(result.token.is_some(), kind == "index");
+            assert_eq!(result.token.is_some(), request.key.starts_with("index/"));
         } else {
             assert_eq!(result.status(), Status::Stored);
         }
     };
     for i in 0..args.workers * args.rounds {
+        let read = method(i) == "Get";
+        let kind = if method(i) == "PutIf" {
+            "index"
+        } else {
+            "object"
+        };
         let id = match args.case {
             Case::Hot => 0,
             Case::Duplicate => i / args.workers,
@@ -87,7 +97,7 @@ fn main() {
             expected_token: None,
         };
         if (read && i == id) || (matches!(args.case, Case::Present) && i % 10 != 9) {
-            invoke(put, &request);
+            invoke("Put", &request);
         }
         if read {
             fs::remove_file(dir.join("data")).unwrap();
@@ -107,9 +117,14 @@ fn main() {
                 scope.spawn(move || {
                     let mut times = Vec::new();
                     gate.wait();
-                    for request in requests.iter().skip(worker).step_by(args.workers) {
+                    for (i, request) in requests
+                        .iter()
+                        .enumerate()
+                        .skip(worker)
+                        .step_by(args.workers)
+                    {
                         let start = Instant::now();
-                        invoke(if read { "Get" } else { put }, request);
+                        invoke(method(i), request);
                         times.push(start.elapsed().as_nanos());
                     }
                     times
@@ -121,9 +136,9 @@ fn main() {
         }
     });
     let wall = started.elapsed();
-    for (request, expected) in requests.iter().zip(payloads) {
+    for (i, (request, expected)) in requests.iter().zip(payloads).enumerate() {
         let file = PathBuf::from(&request.staging).join("data");
-        if !read {
+        if method(i) != "Get" {
             fs::remove_file(&file).unwrap();
             invoke("Get", request);
         }

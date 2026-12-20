@@ -11,7 +11,7 @@ import threading
 
 from .cargo_worktrees import Provider, monitor, sha256
 
-CASES = ("new", "present", "duplicate", "read", "hot", "index")
+CASES = ("new", "present", "duplicate", "read", "hot", "index", "mixed")
 
 
 def binaries():
@@ -43,16 +43,23 @@ def summarize(case, size, workers, rounds, result, calls):
     method = "Get" if read else "PutIf" if case == "index" else "Put"
     # Negotiation, seed writes, timed transfers and one checking read per write.
     seed = {"hot": 1, "read": count, "present": count - count // 10}.get(case, 0)
-    methods = ["GetCapabilities"] + ["Put"] * seed + [method] * count
-    if not read:
-        methods += ["Get"] * count
-    if ([c["method"] for c in calls] != methods or any(c["error"] for c in calls)
-            or len(result["samples_ns"]) != count):
+    planned = [method] * count
+    if case == "mixed":
+        planned = [("Get", "Put", "Get", "PutIf")[i % 4] for i in range(count)]
+        seed = planned.count("Get")
+    checks = count - planned.count("Get")
+    methods = [c["method"] for c in calls]
+    start = 1 + seed
+    timed = calls[start:start + count]
+    if (methods[:start] != ["GetCapabilities"] + ["Put"] * seed
+            or sorted(methods[start:start + count]) != sorted(planned)
+            or methods[start + count:] != ["Get"] * checks
+            or any(c["error"] for c in calls) or len(result["samples_ns"]) != count):
         raise ValueError("incomplete sample")
-    timed = calls[1 + seed:1 + seed + count]
-    expected = "STATUS_PRESENT" if read else "STATUS_STORED"
-    if any(c["bytes"] != size or c["outcome"] != expected for c in timed):
-        raise ValueError("inconsistent transfer accounting")
+    for call in timed:
+        expected = "STATUS_PRESENT" if call["method"] == "Get" else "STATUS_STORED"
+        if call["bytes"] != size or call["outcome"] != expected:
+            raise ValueError("inconsistent transfer accounting")
     samples = sorted(result["samples_ns"])
     latency = {f"p{p}_us": samples[math.ceil(p * count / 100) - 1] / 1000 for p in (50, 95, 99)}
     rate = count * 1e9 / result["wall_ns"]
@@ -96,6 +103,7 @@ def matrix(profile):
         return [(case, 4096, 2, 2) for case in CASES]
     cases = [(case, 4096, workers, 10)
              for case in CASES for workers in (1, 4, 16, 17)]
+    cases.extend(("mixed", 4096, workers, 128) for workers in (3, 8))
     cases.extend((case, size, 1, 10) for case in ("new", "hot")
                  for size in (8192, 8193, 65536, 65537, 262144, 262145, 524288, 524289, 1048576))
     return cases
