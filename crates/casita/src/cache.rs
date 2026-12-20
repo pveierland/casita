@@ -223,8 +223,39 @@ impl Cache {
     /// Atomically publish a batch of distinct absent immutable keys. A failed
     /// check rejects the entire batch, so callers can retry independently.
     pub async fn put_new(&self, uploads: &[(CacheKey, &[u8])]) -> Result<(), Error> {
+        for (key, _) in uploads {
+            key.digest()?;
+        }
+        match self.create_group(uploads).await? {
+            CachePublication::Stored => Ok(()),
+            CachePublication::Conflict => Err(Error::classified(
+                ErrorKind::ImmutableConflict,
+                std::io::Error::other("cache root changed during publication"),
+            )),
+        }
+    }
+
+    /// Atomically create distinct, absent indexes with independent versions.
+    /// On conflict callers must resolve each conditional write separately.
+    pub async fn create_indexes(
+        &self,
+        uploads: &[(CacheKey, &[u8])],
+    ) -> Result<CachePublication, Error> {
+        let mut seen = std::collections::HashSet::new();
+        for (key, _) in uploads {
+            if !matches!(key, CacheKey::Index(_)) {
+                return Err(invalid("expected index keys"));
+            }
+            if !seen.insert(key) {
+                return Ok(CachePublication::Conflict);
+            }
+        }
+        self.create_group(uploads).await
+    }
+
+    async fn create_group(&self, uploads: &[(CacheKey, &[u8])]) -> Result<CachePublication, Error> {
         if uploads.is_empty() {
-            return Ok(());
+            return Ok(CachePublication::Stored);
         }
         let session = self.repository.inner.mutation_session().await.app()?;
         let mut staged = Vec::with_capacity(uploads.len());
@@ -232,12 +263,16 @@ impl Cache {
         let mut changes = Vec::new();
         let timings = timings::current();
         for &(key, bytes) in uploads {
-            let digest = key.digest()?;
             let name = self.root_name(key);
             let payload = timings::timer(&timings, |t| &mut t.payload);
             let object = session.stage_blob(bytes).await.app()?;
             drop(payload);
-            if object.record().payload().digest().as_bytes() != &digest {
+            if matches!(key, CacheKey::Index(_)) {
+                changes.push(MetadataChange::Set {
+                    key: version_key(&name),
+                    value: nonce()?.to_vec().into(),
+                });
+            } else if object.record().payload().digest().as_bytes() != &key.digest()? {
                 return Err(invalid("cache payload digest mismatch"));
             }
             checks.push(MetadataCheck::Root {
@@ -251,11 +286,13 @@ impl Cache {
             });
             staged.push(object);
         }
-        session
-            .publish_with_metadata(staged, checks, changes)
-            .await
-            .app()?;
-        Ok(())
+        match session.publish_with_metadata(staged, checks, changes).await {
+            Ok(_) => Ok(CachePublication::Stored),
+            Err(RepositoryError::Metadata(MetadataError::CheckFailed { .. })) => {
+                Ok(CachePublication::Conflict)
+            }
+            Err(error) => Err(error).app(),
+        }
     }
 
     // The winning reference must still open under collection protection.

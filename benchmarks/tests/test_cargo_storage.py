@@ -35,3 +35,14 @@ class StorageTests(unittest.TestCase):
                         [caps, seed, read, dict(read, outcome="STATUS_MISSING")]):
             with self.assertRaises(ValueError):
                 summarize("hot", 8, 2, 1, elapsed, invalid)
+
+    def test_contended_indexes_require_one_winner(self):
+        caps = dict(method="GetCapabilities", error=None)
+        win = dict(method="PutIf", key="index/a", error=None, bytes=8, outcome="STATUS_STORED")
+        lose = dict(win, outcome="STATUS_CONFLICT")
+        check = dict(method="Get", error=None)
+        elapsed = dict(samples_ns=[1000, 2000], wall_ns=3000)
+        for other in (win, dict(lose, key="index/b")):
+            with self.assertRaises(ValueError):
+                summarize("contended", 8, 2, 1, elapsed, [caps, win, other, check, check])
+        summarize("contended", 8, 2, 1, elapsed, [caps, win, lose, check, check])

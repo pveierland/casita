@@ -37,6 +37,7 @@ pub struct Service {
     downloads: Arc<tokio::sync::Semaphore>,
     hints: Arc<hints::Hints>,
     publications: Arc<publication::Queue>,
+    indexes: Arc<publication::Queue>,
     access: Access,
     metrics: Option<Arc<File>>,
 }
@@ -186,6 +187,7 @@ impl Service {
             cache: cache.with_read_reuse(),
             hints: Arc::default(),
             publications: Arc::default(),
+            indexes: Arc::default(),
             uploads: Arc::new(tokio::sync::Semaphore::new(MAX_UPLOADS)),
             downloads: Arc::new(tokio::sync::Semaphore::new(16)),
             metrics: None,
@@ -198,6 +200,7 @@ impl Service {
             cache: cache.with_read_reuse(),
             hints: Arc::default(),
             publications: Arc::default(),
+            indexes: Arc::default(),
             uploads: Arc::new(tokio::sync::Semaphore::new(MAX_UPLOADS)),
             downloads: Arc::new(tokio::sync::Semaphore::new(16)),
             metrics: None,
@@ -322,11 +325,16 @@ impl Service {
                 let expected = request.expected_token.as_deref().map(digest).transpose()?;
                 let mut upload = dir.upload(limit)?;
                 metrics::staged(upload.size, start.elapsed());
-                let status = match self
-                    .cache
-                    .put_if(index, expected, upload.size, &mut upload.file)
-                    .await?
-                {
+                let publication = if expected.is_none() && upload.size <= 64 * 1024 {
+                    self.indexes
+                        .put(&self.cache, key, upload.read_exact().await?)
+                        .await?
+                } else {
+                    self.cache
+                        .put_if(index, expected, upload.size, &mut upload.file)
+                        .await?
+                };
+                let status = match publication {
                     CachePublication::Stored => Status::Stored,
                     CachePublication::Conflict => Status::Conflict,
                 };

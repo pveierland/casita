@@ -11,7 +11,7 @@ import threading
 
 from .cargo_worktrees import Provider, monitor, sha256
 
-CASES = ("new", "present", "duplicate", "read", "hot", "index", "mixed")
+CASES = ("new", "present", "duplicate", "read", "hot", "index", "mixed", "contended")
 
 
 def binaries():
@@ -40,7 +40,7 @@ def process_io(pid):
 def summarize(case, size, workers, rounds, result, calls):
     count = workers * rounds
     read = case in {"read", "hot"}
-    method = "Get" if read else "PutIf" if case == "index" else "Put"
+    method = "Get" if read else "PutIf" if case in ("index", "contended") else "Put"
     # Negotiation, seed writes, timed transfers and one checking read per write.
     seed = {"hot": 1, "read": count, "present": count - count // 10}.get(case, 0)
     planned = [method] * count
@@ -56,8 +56,16 @@ def summarize(case, size, workers, rounds, result, calls):
             or methods[start + count:] != ["Get"] * checks
             or any(c["error"] for c in calls) or len(result["samples_ns"]) != count):
         raise ValueError("incomplete sample")
+    if case == "contended":
+        winners = [call["key"] for call in timed if call["outcome"] == "STATUS_STORED"]
+        if len(winners) != rounds or len(set(winners)) != rounds:
+            raise ValueError("expected one winning create per index")
+        if set(winners) != {call["key"] for call in timed}:
+            raise ValueError("index without a winner")
     for call in timed:
         expected = "STATUS_PRESENT" if call["method"] == "Get" else "STATUS_STORED"
+        if case == "contended" and call["outcome"] == "STATUS_CONFLICT":
+            expected = "STATUS_CONFLICT"
         if call["bytes"] != size or call["outcome"] != expected:
             raise ValueError("inconsistent transfer accounting")
     samples = sorted(result["samples_ns"])
@@ -103,6 +111,7 @@ def matrix(profile):
         return [(case, 4096, 2, 2) for case in CASES]
     cases = [(case, 4096, workers, 10)
              for case in CASES for workers in (1, 4, 16, 17)]
+    cases.extend(("index", size, 4, 16) for size in (65536, 65537))
     cases.extend(("mixed", 4096, workers, 128) for workers in (3, 8))
     cases.extend((case, size, 8, 16) for case in ("duplicate", "new")
                  for size in (65536, 65537, 262144, 262145))

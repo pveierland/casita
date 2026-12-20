@@ -16,6 +16,7 @@ enum Case {
     Read,
     Hot,
     Index,
+    Contended,
     Mixed,
 }
 
@@ -52,7 +53,7 @@ fn main() {
     let mut payloads = Vec::new();
     let method = |i: usize| match args.case {
         Case::Read | Case::Hot => "Get",
-        Case::Index => "PutIf",
+        Case::Index | Case::Contended => "PutIf",
         Case::Mixed => match i % 4 {
             0 | 2 => "Get",
             1 => "Put",
@@ -67,6 +68,8 @@ fn main() {
             assert_eq!(result.status(), Status::Present);
             assert_eq!(result.size, Some(args.bytes as u64));
             assert_eq!(result.token.is_some(), request.key.starts_with("index/"));
+        } else if matches!(args.case, Case::Contended) {
+            assert!(matches!(result.status(), Status::Stored | Status::Conflict));
         } else {
             assert_eq!(result.status(), Status::Stored);
         }
@@ -80,7 +83,7 @@ fn main() {
         };
         let id = match args.case {
             Case::Hot => 0,
-            Case::Duplicate => i / args.workers,
+            Case::Duplicate | Case::Contended => i / args.workers,
             _ => i,
         };
         let mut data = vec![42; args.bytes];

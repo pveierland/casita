@@ -3352,3 +3352,8 @@ a trace replay. Three workers rotate roles while eight maintain separate roles.
 Standard runs include both. Setup and full byte and token presence checks are
 outside the measured interval. The report retains timed service calls in
 completion order and client latency samples in worker order.
+
+Use `--case contended --workers 8 --rounds 32` to race absent-token
+creates of identical index bytes. Each round uses a new key. Exactly one
+caller per key must succeed and every other caller must observe conflict.
+Use `--case index` for independent keys at the same concurrency.

@@ -1,5 +1,5 @@
 //! Amortize durable publication across already waiting small writes.
-use crate::{Cache, CacheKey, Error};
+use crate::{Cache, CacheKey, CachePublication, Error};
 use std::{collections::VecDeque, sync::Mutex};
 use tokio::sync::{Mutex as Gate, oneshot};
 
@@ -20,14 +20,25 @@ pub struct Queue {
     waiting: Mutex<VecDeque<Pending>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Outcome {
+    Committed,
+    Retry,
+}
+
 struct Pending {
     key: CacheKey,
     bytes: bytes::Bytes,
-    committed: oneshot::Sender<()>,
+    committed: oneshot::Sender<Outcome>,
 }
 
 impl Queue {
-    pub async fn put(&self, cache: &Cache, key: CacheKey, bytes: Vec<u8>) -> Result<(), Error> {
+    pub async fn put(
+        &self,
+        cache: &Cache,
+        key: CacheKey,
+        bytes: Vec<u8>,
+    ) -> Result<CachePublication, Error> {
         let bytes = bytes::Bytes::from(bytes);
         let (committed, mut response) = oneshot::channel();
         {
@@ -53,30 +64,53 @@ impl Queue {
                 }
             }
         };
-        if outcome.is_ok() {
-            return Ok(());
+        if matches!(outcome, Ok(Outcome::Committed)) {
+            return Ok(CachePublication::Stored);
         }
         // Failed transaction or lost acknowledgement. Resolve each key
         // separately, including a possible committed winner.
+        if let CacheKey::Index(index) = key {
+            // A lost acknowledgement may represent our own winning commit.
+            // Only retry conditional writes after a definite check failure.
+            outcome.map_err(|_| Error::Backend)?;
+            return Ok(cache
+                .put_if(index, None, bytes.len() as u64, &mut bytes.as_ref())
+                .await?);
+        }
         cache
             .put(key, bytes.len() as u64, &mut bytes.as_ref())
             .await?;
-        Ok(())
+        Ok(CachePublication::Stored)
     }
 
     async fn publish(cache: &Cache, batch: Vec<Pending>) {
         // Only coalesce requests collected before this operation starts.
         // Exact byte equality binds every caller to the verified input.
+        let indexes = matches!(batch[0].key, CacheKey::Index(_));
         let mut uploads = Vec::new();
         for request in &batch {
             let upload = (request.key, request.bytes.as_ref());
-            if !uploads.contains(&upload) {
+            if indexes || !uploads.contains(&upload) {
                 uploads.push(upload);
             }
         }
-        if cache.put_group(&uploads).await.is_ok() {
+        // Conditional callers must never share an acknowledgement. Duplicate
+        // keys, even identical bytes, require an independent conflict result.
+        let result = if indexes {
+            cache.create_indexes(&uploads).await
+        } else {
+            cache
+                .put_group(&uploads)
+                .await
+                .map(|()| CachePublication::Stored)
+        };
+        if let Ok(publication) = result {
+            let outcome = match publication {
+                CachePublication::Stored => Outcome::Committed,
+                CachePublication::Conflict => Outcome::Retry,
+            };
             for pending in batch {
-                let _ = pending.committed.send(());
+                let _ = pending.committed.send(outcome);
             }
         }
     }
@@ -158,6 +192,28 @@ mod tests {
         }
         assert_eq!(queue.drain().len(), 4);
         assert_eq!(queue.drain()[0].key, CacheKey::Object([4; 32]));
+    }
+
+    #[tokio::test]
+    async fn conditional_creates_have_independent_versions_and_no_partial_commits() {
+        let cache = Cache::open(casita::Repository::memory().unwrap())
+            .await
+            .unwrap();
+        let keys = [1, 2, 3].map(|id| CacheKey::Index([id; 32]));
+        let [a, b, c] = keys;
+        assert_eq!(
+            cache.create_indexes(&[(a, b"x"), (b, b"x")]).await.unwrap(),
+            CachePublication::Stored
+        );
+        assert_ne!(
+            cache.get(a).await.unwrap().unwrap().version,
+            cache.get(b).await.unwrap().unwrap().version
+        );
+        assert_eq!(
+            cache.create_indexes(&[(c, b"y"), (b, b"y")]).await.unwrap(),
+            CachePublication::Conflict
+        );
+        assert!(cache.get(c).await.unwrap().is_none());
     }
 
     #[tokio::test]
