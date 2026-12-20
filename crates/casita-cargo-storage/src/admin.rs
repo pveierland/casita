@@ -1,8 +1,7 @@
-//! Local operator commands. No administrative method is exposed over IPC.
+//! Operator commands. No administrative method is exposed over IPC.
 use casita::{Cache, Repository};
 use clap::Subcommand;
 use serde_json::json;
-use std::path::Path;
 
 #[derive(Subcommand)]
 pub(super) enum Admin {
@@ -28,11 +27,7 @@ pub(super) enum Admin {
 }
 
 impl Admin {
-    pub(super) async fn run(self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        if !path.is_absolute() || !path.join("casita.sqlite").is_file() {
-            return Err("expected an existing absolute repository directory".into());
-        }
-        let repo = Repository::local(path).await?;
+    pub(super) async fn run(self, repo: &Repository) -> Result<(), Box<dyn std::error::Error>> {
         let cache = Cache::existing(repo.clone())
             .await?
             .ok_or("repository has no cache")?;

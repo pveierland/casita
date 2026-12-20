@@ -28,12 +28,16 @@ use wire::{Access, Capabilities, Offer, Transfer};
 
 const MAX_UPLOADS: usize = 16;
 const MAX_FRAME: usize = 65536;
-const MAX_MS: u64 = 200;
+/// Default upper bound for a single Connect operation.
+pub const DEFAULT_TIMEOUT_MS: u64 = 200;
+/// Largest operator-configurable request deadline.
+pub const MAX_TIMEOUT_MS: u64 = 5000;
 const BUFFERED_UPLOAD: u64 = 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Service {
     cache: Cache,
+    max_timeout_ms: u64,
     uploads: Arc<tokio::sync::Semaphore>,
     downloads: Arc<tokio::sync::Semaphore>,
     hints: Arc<hints::Hints>,
@@ -142,7 +146,10 @@ impl Service {
         if ms.len() > 10 || !ms.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Error::Invalid);
         }
-        let ms = ms.parse::<u64>().map_err(|_| Error::Invalid)?.min(MAX_MS);
+        let ms = ms
+            .parse::<u64>()
+            .map_err(|_| Error::Invalid)?
+            .min(self.max_timeout_ms);
         if ms == 0 {
             return Err(Error::Deadline);
         }
@@ -183,9 +190,20 @@ impl Service {
         .map_err(|_| Error::Deadline)?
     }
 
+    /// Limit each operation to the shorter of the caller deadline and this
+    /// trusted service ceiling, including time spent in the admission queue.
+    pub fn with_max_timeout_ms(mut self, ms: u64) -> Result<Self, &'static str> {
+        if !(1..=MAX_TIMEOUT_MS).contains(&ms) {
+            return Err("timeout must be between 1 and 5000 ms");
+        }
+        self.max_timeout_ms = ms;
+        Ok(self)
+    }
+
     pub fn new(cache: Cache) -> Self {
         Self {
             cache: cache.with_read_reuse(),
+            max_timeout_ms: DEFAULT_TIMEOUT_MS,
             hints: Arc::default(),
             publications: Arc::default(),
             indexes: Arc::default(),
@@ -199,6 +217,7 @@ impl Service {
     pub fn writable(cache: Cache) -> Self {
         Self {
             cache: cache.with_read_reuse(),
+            max_timeout_ms: DEFAULT_TIMEOUT_MS,
             hints: Arc::default(),
             publications: Arc::default(),
             indexes: Arc::default(),

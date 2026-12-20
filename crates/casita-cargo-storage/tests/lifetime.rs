@@ -118,12 +118,20 @@ fn separate_listeners_share_conditional_publication() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+    assert_one_winner(&sockets, 200);
+}
+
+fn transfer(peer: &Path, method: &str, request: &Transfer, timeout_ms: u64) -> TransferResult {
+    TransferResult::decode(post(peer, method, request, timeout_ms).as_slice()).unwrap()
+}
+
+fn assert_one_winner(sockets: &[std::path::PathBuf; 2], timeout_ms: u64) {
     let offer = Offer {
         max_message_bytes: 65536,
         max_token_bytes: 1024,
     };
     let identities = sockets.each_ref().map(|path| {
-        let body = post(path, "GetCapabilities", &offer);
+        let body = post(path, "GetCapabilities", &offer, timeout_ms);
         Capabilities::decode(body.as_slice()).unwrap().repository
     });
     assert_eq!(identities[0], identities[1]);
@@ -150,27 +158,116 @@ fn separate_listeners_share_conditional_publication() {
                 let dir = &uploads[i];
                 scope.spawn(move || {
                     barrier.wait();
-                    let body = post(peer, "PutIf", &request(dir.path(), version));
-                    TransferResult::decode(body.as_slice()).unwrap().status()
+                    transfer(peer, "PutIf", &request(dir.path(), version), timeout_ms).status()
                 })
             });
             workers.map(|worker| worker.join().unwrap())
         });
-        let winner = match responses {
-            [Status::Stored, Status::Conflict] => 0,
-            [Status::Conflict, Status::Stored] => 1,
-            other => panic!("unexpected outcomes {other:?}"),
-        };
-        let dir = private();
-        let body = post(&sockets[1 - winner], "Get", &request(dir.path(), None));
-        let hit = TransferResult::decode(body.as_slice()).unwrap();
-        assert_eq!(hit.status(), Status::Present);
-        assert_eq!(
-            fs::read(dir.path().join("data")).unwrap(),
-            [round, winner as u8]
-        );
-        assert!(hit.token.is_some());
-        assert_ne!(hit.token, expected);
-        expected = hit.token;
+        // Both processes must agree on the same round, payload and new version.
+        let observations = sockets.each_ref().map(|peer| {
+            let dir = private();
+            let hit = transfer(peer, "Get", &request(dir.path(), None), timeout_ms);
+            assert_eq!(hit.status(), Status::Present);
+            let data = fs::read(dir.path().join("data")).unwrap();
+            assert_eq!(data.len(), 2);
+            assert_eq!(data[0], round);
+            assert!(data[1] < 2);
+            assert!(hit.token.is_some());
+            assert_ne!(hit.token, expected);
+            (data[1] as usize, hit.token)
+        });
+        assert_eq!(observations[0], observations[1]);
+        let [(winner, token), _] = observations;
+        assert_eq!(responses[winner], Status::Stored);
+        assert_eq!(responses[1 - winner], Status::Conflict);
+        expected = token;
+    }
+}
+
+#[cfg(feature = "s3")]
+#[path = "../../casita/tests/support/rustfs.rs"]
+mod rustfs;
+
+#[cfg(feature = "s3")]
+fn remote_command(fixture: &rustfs::Rustfs, writer: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_casita-cargo-storage"));
+    fixture.configure(&mut command);
+    command.args([
+        "--s3-bucket",
+        rustfs::BUCKET,
+        "--s3-prefix",
+        "cargo-cache",
+        "--s3-writer",
+        writer,
+    ]);
+    command
+}
+
+#[cfg(feature = "s3")]
+fn start_remote(fixture: &rustfs::Rustfs, writer: &str, path: &Path) -> Process {
+    let mut process = Process(
+        remote_command(fixture, writer)
+            .args(["--max-timeout-ms", "2000"])
+            .arg("--endpoint")
+            .arg(path)
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while UnixStream::connect(path).is_err() {
+        assert!(Instant::now() < deadline && process.0.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    process
+}
+
+#[cfg(feature = "s3")]
+#[test]
+fn remote_listeners_share_conditional_publication() {
+    let fixture = rustfs::Rustfs::start();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(fixture.create_bucket());
+    let root = private();
+    let sockets = ["first", "second"].map(|name| root.path().join(name));
+    let _first = start_remote(&fixture, "first", &sockets[0]);
+    let _second = start_remote(&fixture, "second", &sockets[1]);
+    assert_one_winner(&sockets, 2000);
+    assert!(
+        remote_command(&fixture, "operator")
+            .arg("health")
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(feature = "s3")]
+#[test]
+fn remote_selection_rejects_incomplete_or_ambiguous_configuration() {
+    for options in [
+        &["--max-timeout-ms", "0"][..],
+        &["--max-timeout-ms", "5001"][..],
+        &["--s3-prefix", "cache"][..],
+        &["--s3-bucket", "bucket", "--s3-prefix", "prefix"][..],
+        &[
+            "--s3-bucket",
+            "bucket",
+            "--s3-prefix",
+            "prefix",
+            "--s3-writer",
+            "writer",
+            "--repository",
+            "/tmp",
+        ][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_casita-cargo-storage"))
+            .env_clear()
+            .args(options)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
     }
 }

@@ -34,6 +34,25 @@ Cargo client with `-Zbuild-cache`. Omit offline and frozen flags for socket
 access. Use `--read-only` to deny uploads. The service still opens a writable
 local repository to initialize identity and protect reads.
 
+## Shared S3 repository
+
+Build with `cargo build --release -p casita-cargo-storage --features s3`.
+Start the service from a trusted supervisor with the standard AWS credential
+chain and region set for the service account. Keep credentials and the
+repository selection outside the checkout. Configure Cargo with the local
+socket endpoint only. All processes for a cache must use the same bucket and
+dedicated prefix, each with a distinct writer name.
+
+```sh
+target/release/casita-cargo-storage --s3-bucket "$BUCKET" \
+    --s3-prefix cargo/team --s3-writer worker-1 --endpoint "$CARGO_STORAGE_ENDPOINT"
+```
+
+The same three S3 options select the repository for administration.
+`--read-only` restricts Cargo requests. Identity initialization, coordination
+and reader protection still need write access. The only client transport is
+the same Cargo Connect protocol on a private Unix socket.
+
 ## Trusted startup on Linux
 
 Install the release executable at a trusted absolute path. Configure the
@@ -96,7 +115,7 @@ and should be protected as sensitive operational data.
 
 ### Repository coverage
 
-The service opens a persistent local repository. The library also supports
+By default the service opens a persistent local repository. The library also supports
 memory and experimental S3 WAL repositories. All three provide checked
 records for identity, retention and index versions. S3 WAL writes a v5
 checkpoint on record changes and accepts at most 32 MiB of encoded records

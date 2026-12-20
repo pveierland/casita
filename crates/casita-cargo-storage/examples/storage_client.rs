@@ -28,6 +28,8 @@ struct Args {
     bytes: usize,
     workers: usize,
     rounds: usize,
+    #[arg(long, default_value_t=200, value_parser=clap::value_parser!(u64).range(1..=5000))]
+    timeout_ms: u64,
 }
 
 fn main() {
@@ -43,6 +45,7 @@ fn main() {
             max_message_bytes: 65536,
             max_token_bytes: 64,
         },
+        args.timeout_ms,
     );
     let repository = Capabilities::decode(reply.as_slice()).unwrap().repository;
     let root = tempfile::Builder::new()
@@ -62,7 +65,7 @@ fn main() {
         _ => "Put",
     };
     let invoke = |method, request: &Transfer| {
-        let body = post(endpoint, method, request);
+        let body = post(endpoint, method, request, args.timeout_ms);
         let result = TransferResult::decode(body.as_slice()).unwrap();
         if method == "Get" {
             assert_eq!(result.status(), Status::Present);

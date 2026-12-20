@@ -6,7 +6,12 @@ rust-version = "1.94.1"
 license = "Apache-2.0"
 publish = false
 
+[features]
+s3 = ["casita/s3", "dep:aws-sdk-s3"]
+
 [dependencies]
+# The disposable RustFS fixture creates its own bucket under this profile.
+aws-sdk-s3 = { version = "=1.165.0", default-features = false, optional = true }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 rustix = { version = "1", features = ["fs", "process"] }
