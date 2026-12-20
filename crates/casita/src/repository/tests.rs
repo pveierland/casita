@@ -6388,3 +6388,68 @@ async fn unnamed_closure_walks_collect_no_inventory_beyond_the_spill_threshold()
     );
     assert_eq!(witnessed(named).await, vec![true; DEPTH + 1]);
 }
+#[tokio::test]
+async fn delayed_reader_does_not_displace_the_durable_catalog_during_reclamation() {
+    let dir = tempfile::tempdir().unwrap();
+    let repository = Repository::local(dir.path()).await.unwrap();
+    let first = repository.mutation_session().await.unwrap();
+    let item = first.stage_blob(b"first item").await.unwrap();
+    let key = item.record().key().clone();
+    first
+        .publish_rooted(vec![item], "one".parse().unwrap(), key)
+        .await
+        .unwrap();
+    drop(first);
+    crate::flush_repository_leases().await.unwrap();
+
+    // Delay the reader between acquiring its pin and synchronizing the catalog.
+    let (old, pin) =
+        super::retention::pin_metadata_snapshot_kind(repository.state.as_ref(), true, true, None)
+            .await
+            .unwrap();
+    let second = repository.mutation_session().await.unwrap();
+    let item = second.stage_blob(b"second item").await.unwrap();
+    let key = item.record().key().clone();
+    second
+        .publish_rooted(vec![item], "two".parse().unwrap(), key)
+        .await
+        .unwrap();
+    drop(second);
+    crate::flush_repository_leases().await.unwrap();
+
+    let (garbage, marker) = install_catalog_garbage(dir.path(), b"unreachable");
+    let publication = repository.publication.try_lock().unwrap();
+    let pins = repository.state.pin_store().await.unwrap();
+    let collector = crate::metadata::CollectorLease::try_acquire(pins.clone(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let latest = repository.retained_snapshot().await.unwrap();
+    assert_ne!(old.payload_catalog(), latest.payload_catalog());
+
+    // A reader synchronizes without locking publication.
+    repository
+        .publication
+        .synchronize(&repository.payloads, old.as_ref())
+        .await
+        .unwrap();
+    repository
+        .payloads
+        .reclaim_metadata_with_catalog(pins, BTreeSet::new(), latest.payload_catalog())
+        .await
+        .unwrap();
+    collector.finish().await.unwrap();
+    assert!(!garbage.exists());
+    assert!(marker.exists());
+    drop(publication);
+    drop(latest);
+    drop(old);
+    drop(pin);
+    crate::flush_repository_leases().await.unwrap();
+    repository.vacuum().await.unwrap();
+    assert!(!marker.exists());
+    drop(repository);
+    crate::flush_repository_leases().await.unwrap();
+    let reopened = Repository::local(dir.path()).await.unwrap();
+    assert!(reopened.fsck().await.unwrap().is_healthy());
+}

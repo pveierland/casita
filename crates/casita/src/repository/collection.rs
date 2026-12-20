@@ -349,10 +349,14 @@ where
                                     "another collector owns the pin ledger".into(),
                                 )
                             })?;
-                    repository.retained_snapshot().await?;
+                    let snapshot = repository.retained_snapshot().await?;
                     repository
                         .payloads
-                        .reclaim_metadata_pinned(pins, BTreeSet::new())
+                        .reclaim_metadata_with_catalog(
+                            pins,
+                            BTreeSet::new(),
+                            snapshot.payload_catalog(),
+                        )
                         .await?;
                     collector.finish().await?;
                     Ok(true)
@@ -803,8 +807,13 @@ where
                 Err(error) => return Err(error),
             };
             let owned_claims = plan.claims.lock().unwrap().clone();
+            let snapshot = self.retained_snapshot().await?;
             self.payloads
-                .reclaim_metadata_pinned(self.state.pin_store().await?, owned_claims)
+                .reclaim_metadata_with_catalog(
+                    self.state.pin_store().await?,
+                    owned_claims,
+                    snapshot.payload_catalog(),
+                )
                 .await?;
         }
         Ok(())
