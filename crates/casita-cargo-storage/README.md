@@ -118,3 +118,12 @@ can share a transaction up to 1 MiB. Through 1 MiB the service checks the
 staged length and EOF in one blocking job. Larger files stream with a 512 KiB
 buffer. A deadline error can race a durable commit. Recheck the index version
 before retrying a conditional change.
+
+There are 16 upload and 16 download slots, independently shared by all
+connections. A buffered upload keeps its slot while the blocking read runs,
+including after cancellation. This caps active buffered reads at 16 MiB
+plus EOF probes. Repository memory, queued payloads, streaming buffers
+and HTTP connections are separate costs. The upload directory closes once
+the service has checked and opened the file. A completed download releases
+the verified stream before any policy refresh. A writable service skips
+repeated policy checks for the same binding for up to one second.

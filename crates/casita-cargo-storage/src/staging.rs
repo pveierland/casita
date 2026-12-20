@@ -2,6 +2,7 @@ use crate::Error;
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::process::geteuid;
 use std::{fs::File, os::unix::fs::MetadataExt};
+use tokio::sync::OwnedSemaphorePermit;
 
 const DIRECTORY: OFlags = OFlags::DIRECTORY
     .union(OFlags::NOFOLLOW)
@@ -118,19 +119,32 @@ impl From<rustix::io::Errno> for Error {
     }
 }
 
+/// Transfer ownership of the admission slot to the blocking job and
+/// back to the publisher. Keep it through publication even if the byte
+/// buffer has moved into a batch.
+pub struct BufferedUpload {
+    pub bytes: Vec<u8>,
+    _admission: OwnedSemaphorePermit,
+}
+
 impl Upload {
     // One blocking job per small input, including the EOF check. The owned
     // buffer outlives the caller's staging file and cannot subsequently change.
-    pub async fn read_exact(self) -> Result<Vec<u8>, Error> {
+    pub async fn read_exact(self, permit: OwnedSemaphorePermit) -> Result<BufferedUpload, Error> {
         use std::io::Read;
         let file = self.file.into_std().await;
+        // A timed-out caller drops its future, but a blocking job can keep
+        // running with a descriptor and allocation. Charge it until it exits.
         tokio::task::spawn_blocking(move || {
             let mut bytes = Vec::with_capacity(self.size as usize + 1);
             file.take(self.size + 1).read_to_end(&mut bytes)?;
             if bytes.len() as u64 != self.size {
                 return Err(Error::Invalid);
             }
-            Ok(bytes)
+            Ok(BufferedUpload {
+                bytes,
+                _admission: permit,
+            })
         })
         .await
         .map_err(|_| Error::Backend)?
@@ -140,10 +154,13 @@ impl Upload {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn exact_upload_rejects_growth_and_truncation() {
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
         for changed in [2, 4] {
+            let permit = slots.clone().acquire_owned().await.unwrap();
             let file = tempfile::tempfile().unwrap();
             file.set_len(3).unwrap();
             let upload = Upload {
@@ -151,7 +168,53 @@ mod tests {
                 file: file.try_clone().unwrap().into(),
             };
             file.set_len(changed).unwrap();
-            assert!(matches!(upload.read_exact().await, Err(Error::Invalid)));
+            assert!(matches!(
+                upload.read_exact(permit).await,
+                Err(Error::Invalid)
+            ));
         }
+    }
+
+    #[tokio::test]
+    async fn moving_the_payload_keeps_the_slot_until_publication_finishes() {
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = slots.clone().acquire_owned().await.unwrap();
+        {
+            let upload = Upload {
+                size: 0,
+                file: tempfile::tempfile().unwrap().into(),
+            };
+            let buffered = upload.read_exact(permit).await.unwrap();
+            drop(buffered.bytes);
+            assert_eq!(slots.available_permits(), 0);
+        }
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[test]
+    fn cancelled_read_occupies_its_slot_until_the_blocking_job_exits() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let slots = Arc::new(tokio::sync::Semaphore::new(1));
+            let permit = slots.clone().acquire_owned().await.unwrap();
+            let (release, wait) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || wait.recv());
+            let upload = Upload {
+                size: 0,
+                file: tempfile::tempfile().unwrap().into(),
+            };
+            tokio::select! {
+                biased;
+                _ = upload.read_exact(permit) => panic!("read bypassed the occupied thread"),
+                _ = std::future::ready(()) => {}
+            }
+            assert_eq!(slots.available_permits(), 0);
+            release.send(()).unwrap();
+            blocker.await.unwrap().unwrap();
+            slots.acquire().await.unwrap().forget();
+        });
     }
 }

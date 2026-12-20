@@ -263,7 +263,11 @@ impl Service {
             Operation::Get => &self.downloads,
             Operation::Put | Operation::PutIf => &self.uploads,
         };
-        let _permit = permits.acquire().await.map_err(|_| Error::Backend)?;
+        let permit = permits
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::Backend)?;
         let dir = Staging::open(&request.staging)?;
         match operation {
             Operation::Get => {
@@ -288,35 +292,42 @@ impl Service {
                 }
                 metrics::downloaded(copied, start.elapsed());
                 let binding = (key, hit.version);
+                let response = TransferResult {
+                    size: Some(hit.size),
+                    token: hit.version.map(hex),
+                    ..result(Status::Present)
+                };
                 let now = Instant::now();
                 if matches!(self.access, Access::ReadWrite) && !self.hints.recent(binding, now) {
                     // Limit time spent refreshing retention metadata. Keep the
                     // staging guard armed if the caller cancels during this wait.
                     let hint = self.cache.record_access(key, &hit);
+                    drop(hit);
                     if let Ok(Ok(_)) = timeout(Duration::from_millis(5), hint).await {
                         self.hints.checked(binding, now);
                     }
                 }
                 download.finish();
-                Ok(TransferResult {
-                    size: Some(hit.size),
-                    token: hit.version.map(hex),
-                    ..result(Status::Present)
-                })
+                Ok(response)
             }
             Operation::Put if !matches!(key, CacheKey::Index(_)) => {
                 let upload = dir.upload(limit)?;
+                drop(dir);
                 metrics::staged(upload.size, start.elapsed());
                 let active = MAX_UPLOADS - self.uploads.available_permits();
                 if publication::should_group(upload.size, active) {
-                    let bytes = upload.read_exact().await?;
-                    self.publications.put(&self.cache, key, bytes).await?;
+                    let buffered = upload.read_exact(permit).await?;
+                    self.publications
+                        .put(&self.cache, key, buffered.bytes)
+                        .await?;
                 } else if upload.size <= BUFFERED_UPLOAD {
                     // One blocking read including the EOF probe. Keep these
                     // larger inputs out of the queue for small transactions.
                     let size = upload.size;
-                    let bytes = upload.read_exact().await?;
-                    self.cache.put(key, size, &mut bytes.as_slice()).await?;
+                    let buffered = upload.read_exact(permit).await?;
+                    self.cache
+                        .put(key, size, &mut buffered.bytes.as_slice())
+                        .await?;
                 } else {
                     // Amortize blocking file reads while the repository streams
                     // and verifies the payload in its own bounded chunks.
@@ -331,11 +342,11 @@ impl Service {
                 };
                 let expected = request.expected_token.as_deref().map(digest).transpose()?;
                 let mut upload = dir.upload(limit)?;
+                drop(dir);
                 metrics::staged(upload.size, start.elapsed());
                 let publication = if expected.is_none() && upload.size <= 64 * 1024 {
-                    self.indexes
-                        .put(&self.cache, key, upload.read_exact().await?)
-                        .await?
+                    let buffered = upload.read_exact(permit).await?;
+                    self.indexes.put(&self.cache, key, buffered.bytes).await?
                 } else {
                     self.cache
                         .put_if(index, expected, upload.size, &mut upload.file)
