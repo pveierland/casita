@@ -1422,6 +1422,10 @@ impl MetadataStore for S3WalMetadataStore {
         true
     }
 
+    fn supports_root_retention(&self) -> bool {
+        true
+    }
+
     async fn commit_checked(
         &self,
         mutation: MetadataMutation,
@@ -1613,7 +1617,11 @@ impl S3WalMetadataStore {
         };
         let outcome = async {
             // A v1 delta cannot represent application records or implicit policy updates.
-            let checkpoint = collection || !mutation.records.is_empty() || mutation.roots.keys().any(|name| current.records.contains_key(&crate::repository::root_policy::policy_key(name)));
+            let checkpoint = collection
+                || !mutation.records.is_empty()
+                || mutation.roots.keys().any(|name| {
+                    current.records.contains_key(&crate::repository::root_policy::policy_key(name))
+                });
             let mut delta = (!checkpoint).then(|| StateDelta::for_mutation(expected, &mutation));
             let (next, result) = apply_mutation(
                 &self.object_shards,

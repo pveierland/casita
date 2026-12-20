@@ -1,4 +1,4 @@
-//! Opt-in retention policy for local named roots.
+//! Opt-in retention policy for named roots.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -19,7 +19,7 @@ use super::{
 /// Whether disk-pressure collection may release a named root.
 ///
 /// Every root is permanent unless explicitly marked evictable. Ordinary
-/// collection preserves both kinds; only the local pressure policy releases
+/// collection preserves both kinds; explicit cache eviction and local pressure can release
 /// evictable roots before collecting their now-unreachable data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RootRetention {
@@ -93,7 +93,7 @@ where
         }))
     }
 
-    /// Change the retention policy of an existing local root.
+    /// Change the retention policy of an existing root.
     ///
     /// The update checks the root's current target and retries a changed
     /// revision. A removed root is never recreated by this operation.

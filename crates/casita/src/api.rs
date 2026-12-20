@@ -819,7 +819,7 @@ impl Repository {
         self.inner.root_retention(name).await.app()
     }
 
-    /// Set a local root and its retention policy in one publication.
+    /// Set a root and its retention policy in one publication.
     pub async fn set_root_with_retention(
         &self,
         name: RootName,
@@ -832,7 +832,7 @@ impl Repository {
             .app()
     }
 
-    /// Change an existing local root's retention policy.
+    /// Change an existing root's retention policy.
     pub async fn set_root_retention(
         &self,
         name: &RootName,

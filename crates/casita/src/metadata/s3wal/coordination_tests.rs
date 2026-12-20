@@ -903,3 +903,62 @@ async fn shared_cache_conditional_publication_has_one_durable_winner() {
         observer.repository().flush().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn shared_cache_eviction_respects_versions_and_live_readers() {
+    use crate::{CacheKey, CachePublication};
+    use tokio::io::AsyncReadExt;
+    let storage = Arc::new(object_store::memory::InMemory::new());
+    let owner = shared_cache(storage.clone(), "owner").await;
+    let collector = shared_cache(storage.clone(), "collector").await;
+    let key = [8; 32];
+    let index = CacheKey::Index(key);
+    let bytes = vec![17; 524_289];
+    assert_eq!(
+        owner
+            .put_if(key, None, bytes.len() as u64, &mut bytes.as_slice())
+            .await
+            .unwrap(),
+        CachePublication::Stored
+    );
+    let mut hit = owner.get(index).await.unwrap().unwrap();
+    let root = owner.root_name(index);
+    let repo = collector.repository();
+    assert_eq!(
+        repo.root_retention(&root).await.unwrap(),
+        Some(crate::RootRetention::Evictable)
+    );
+    repo.set_root_retention(&root, crate::RootRetention::Permanent)
+        .await
+        .unwrap();
+    assert_eq!(owner.plan_eviction(0, 1).await.unwrap().entries(), 0);
+    repo.set_root_retention(&root, crate::RootRetention::Evictable)
+        .await
+        .unwrap();
+    let stale = collector.plan_eviction(0, 1).await.unwrap();
+    assert_eq!(stale.entries(), 1);
+    assert_eq!(
+        owner
+            .put_if(key, hit.version, bytes.len() as u64, &mut bytes.as_slice())
+            .await
+            .unwrap(),
+        CachePublication::Stored
+    );
+    assert_eq!(stale.apply().await.unwrap(), 0);
+    let fresh = collector.plan_eviction(0, 1).await.unwrap();
+    assert_eq!(fresh.apply().await.unwrap(), 1);
+    assert!(owner.get(index).await.unwrap().is_none());
+    let repo = collector.repository();
+    repo.flush().await.unwrap();
+    assert_eq!(repo.collect().await.unwrap().logical_objects, 0);
+    let mut actual = Vec::new();
+    hit.reader.read_to_end(&mut actual).await.unwrap();
+    assert_eq!(actual, bytes);
+    drop(hit);
+    repo.flush().await.unwrap();
+    assert_eq!(repo.collect().await.unwrap().logical_objects, 1);
+    let reopened = shared_cache(storage, "reopened").await;
+    assert!(reopened.get(index).await.unwrap().is_none());
+    assert!(reopened.repository().fsck().await.unwrap().is_clean());
+    reopened.repository().flush().await.unwrap();
+}

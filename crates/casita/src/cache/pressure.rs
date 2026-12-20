@@ -35,36 +35,55 @@ impl CacheEviction {
     /// recorded access or index version skips only that binding.
     pub async fn apply(self) -> Result<usize, Error> {
         let mut removed = 0;
-        for item in self.candidates {
-            let policy = policy_key(&item.name);
-            let version = version_key(&item.name);
-            let checks = vec![
-                MetadataCheck::Root {
-                    name: item.name.clone(),
-                    expected: Some(item.target),
-                },
-                MetadataCheck::Record {
-                    key: policy.clone(),
-                    expected: Some(item.policy),
-                },
-                MetadataCheck::Record {
-                    key: version.clone(),
-                    expected: item.version,
-                },
-            ];
-            let changes = vec![
-                MetadataChange::RemoveRoot { name: item.name },
-                MetadataChange::Delete { key: policy },
-                MetadataChange::Delete { key: version },
-            ];
-            if matches!(
-                self.cache.repository.commit(checks, changes).await?,
-                MetadataCommitResult::Committed { .. }
-            ) {
-                removed += 1;
+        // Amortize a remote checkpoint over several unchanged bindings.
+        // Split conflicts without refreshing any of the original observations.
+        for batch in self.candidates.chunks(128) {
+            let mut pending = vec![batch];
+            while let Some(items) = pending.pop() {
+                if self.remove_batch(items).await? {
+                    removed += items.len();
+                } else if items.len() > 1 {
+                    let (left, right) = items.split_at(items.len() / 2);
+                    pending.push(right);
+                    pending.push(left);
+                }
             }
         }
         Ok(removed)
+    }
+
+    async fn remove_batch(&self, items: &[Candidate]) -> Result<bool, Error> {
+        let mut checks = Vec::with_capacity(items.len() * 3);
+        let mut changes = Vec::with_capacity(items.len() * 3);
+        for item in items {
+            let policy = policy_key(&item.name);
+            let version = version_key(&item.name);
+            checks.extend([
+                MetadataCheck::Root {
+                    name: item.name.clone(),
+                    expected: Some(item.target.clone()),
+                },
+                MetadataCheck::Record {
+                    key: policy.clone(),
+                    expected: Some(item.policy.clone()),
+                },
+                MetadataCheck::Record {
+                    key: version.clone(),
+                    expected: item.version.clone(),
+                },
+            ]);
+            changes.extend([
+                MetadataChange::RemoveRoot {
+                    name: item.name.clone(),
+                },
+                MetadataChange::Delete { key: policy },
+                MetadataChange::Delete { key: version },
+            ]);
+        }
+        Ok(matches!(
+            self.cache.repository.commit(checks, changes).await?,
+            MetadataCommitResult::Committed { .. }
+        ))
     }
 }
 
@@ -96,6 +115,9 @@ impl Cache {
                 if let Some(policy) = &records[0]
                     && last_use(policy).is_some()
                 {
+                    if records[1].as_ref().is_some_and(|token| token.len() != 32) {
+                        return Err(corrupt("invalid cache version"));
+                    }
                     candidates.push(Candidate {
                         name: root.name().clone(),
                         target: root.target().clone(),
