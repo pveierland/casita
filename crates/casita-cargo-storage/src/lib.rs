@@ -26,6 +26,7 @@ use std::{convert::Infallible, time::Duration};
 use tokio::{net::UnixStream, time::timeout};
 use wire::{Access, Capabilities, Offer, Transfer};
 
+const MAX_UPLOADS: usize = 16;
 const MAX_FRAME: usize = 65536;
 const MAX_MS: u64 = 200;
 
@@ -185,7 +186,7 @@ impl Service {
             cache: cache.with_read_reuse(),
             hints: Arc::default(),
             publications: Arc::default(),
-            uploads: Arc::new(tokio::sync::Semaphore::new(16)),
+            uploads: Arc::new(tokio::sync::Semaphore::new(MAX_UPLOADS)),
             downloads: Arc::new(tokio::sync::Semaphore::new(16)),
             metrics: None,
             access: Access::ReadOnly,
@@ -197,7 +198,7 @@ impl Service {
             cache: cache.with_read_reuse(),
             hints: Arc::default(),
             publications: Arc::default(),
-            uploads: Arc::new(tokio::sync::Semaphore::new(16)),
+            uploads: Arc::new(tokio::sync::Semaphore::new(MAX_UPLOADS)),
             downloads: Arc::new(tokio::sync::Semaphore::new(16)),
             metrics: None,
             access: Access::ReadWrite,
@@ -302,7 +303,8 @@ impl Service {
             Operation::Put if !matches!(key, CacheKey::Index(_)) => {
                 let upload = dir.upload(limit)?;
                 metrics::staged(upload.size, start.elapsed());
-                if upload.size <= publication::MAX_BYTES {
+                let active = MAX_UPLOADS - self.uploads.available_permits();
+                if publication::should_group(upload.size, active) {
                     let bytes = upload.read_exact().await?;
                     self.publications.put(&self.cache, key, bytes).await?;
                 } else {

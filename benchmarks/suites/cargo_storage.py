@@ -104,6 +104,8 @@ def matrix(profile):
     cases = [(case, 4096, workers, 10)
              for case in CASES for workers in (1, 4, 16, 17)]
     cases.extend(("mixed", 4096, workers, 128) for workers in (3, 8))
+    cases.extend((case, size, 8, 16) for case in ("duplicate", "new")
+                 for size in (65536, 65537, 262144, 262145))
     cases.extend((case, size, 1, 10) for case in ("new", "hot")
                  for size in (8192, 8193, 65536, 65537, 262144, 262145, 524288, 524289, 1048576))
     return cases

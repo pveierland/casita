@@ -3,8 +3,16 @@ use crate::{Cache, CacheKey, Error};
 use std::{collections::VecDeque, sync::Mutex};
 use tokio::sync::{Mutex as Gate, oneshot};
 
-pub const MAX_BYTES: u64 = 64 * 1024;
+const MAX_BYTES: u64 = 256 * 1024;
 const GROUP: usize = 16;
+// Keep a single durable transaction below the original 1 MiB payload budget.
+const MAX_GROUP_BYTES: usize = 1024 * 1024;
+
+/// With just one other writer, waiting behind its commit serializes
+/// independent medium uploads. Keep small inputs on the shared queue.
+pub fn should_group(size: u64, active: usize) -> bool {
+    size <= 64 * 1024 || (size <= MAX_BYTES && active >= 3)
+}
 
 #[derive(Default)]
 pub struct Queue {
@@ -76,11 +84,17 @@ impl Queue {
     fn drain(&self) -> Vec<Pending> {
         let mut waiting = self.waiting.lock().unwrap();
         let mut batch = Vec::new();
+        let mut remaining = MAX_GROUP_BYTES;
         while batch.len() < GROUP {
             let Some(pending) = waiting.pop_front() else {
                 break;
             };
             if !pending.committed.is_closed() {
+                if pending.bytes.len() > remaining {
+                    waiting.push_front(pending);
+                    break;
+                }
+                remaining -= pending.bytes.len();
                 batch.push(pending);
             }
         }
@@ -118,6 +132,32 @@ mod tests {
         );
         assert!(a.is_err());
         b.unwrap();
+    }
+
+    #[test]
+    fn medium_uploads_need_a_backlog() {
+        assert!(should_group(64 * 1024, 1));
+        assert!(!should_group(64 * 1024 + 1, 2));
+        assert!(should_group(64 * 1024 + 1, 3));
+        assert!(should_group(MAX_BYTES, 3));
+        assert!(!should_group(MAX_BYTES + 1, 16));
+    }
+
+    #[tokio::test]
+    async fn medium_uploads_split_at_the_transaction_budget() {
+        let queue = Queue::default();
+        let mut replies = Vec::new();
+        for id in 0..5 {
+            let (committed, reply) = oneshot::channel();
+            replies.push(reply);
+            queue.waiting.lock().unwrap().push_back(Pending {
+                key: CacheKey::Object([id; 32]),
+                bytes: bytes::Bytes::from(vec![id; MAX_BYTES as usize]),
+                committed,
+            });
+        }
+        assert_eq!(queue.drain().len(), 4);
+        assert_eq!(queue.drain()[0].key, CacheKey::Object([4; 32]));
     }
 
     #[tokio::test]
