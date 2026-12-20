@@ -25,8 +25,9 @@ use super::s3wal_shard::{
     encode_root_shard, encode_state_shard_map,
 };
 use super::{
-    CommitResult, MetadataError, MetadataMutation, MetadataSnapshot, MetadataStore, RETAINED_PAGE,
-    RetainedObjects, RootChange, fresh_revision,
+    CommitResult, MetadataCheck, MetadataError, MetadataKey, MetadataMutation, MetadataRecord,
+    MetadataSnapshot, MetadataStore, RETAINED_PAGE, RetainedObjects, RootChange, fresh_revision,
+    records,
 };
 use crate::object::{ObjectKey, ObjectRecord, RepositoryRevision, RootName, RootRecord};
 
@@ -43,6 +44,8 @@ pub use coordination::S3WalRepositoryHold;
 
 // These tags identify Casita records inside the log. The outer manifest
 // and fragment formats are versioned independently by s3wal.
+const STATE_MAGIC_V5: &[u8] = b"casita.wal3.state.v5\0";
+const MAX_RECORD_SECTION: usize = 32 * 1024 * 1024;
 const STATE_MAGIC_V4: &[u8] = b"casita.wal3.state.v4\0";
 const STATE_MAGIC_V3: &[u8] = b"casita.wal3.state.v3\0";
 const DELTA_MAGIC_V1: &[u8] = b"casita.wal3.delta.v1\0";
@@ -633,7 +636,10 @@ impl S3WalMetadataStore {
         let mut live = BTreeSet::new();
         for fragment in fragments {
             for (_, record) in self.read_fragment_entries(reader, &fragment).await? {
-                if record.starts_with(STATE_MAGIC_V3) || record.starts_with(STATE_MAGIC_V4) {
+                if record.starts_with(STATE_MAGIC_V3)
+                    || record.starts_with(STATE_MAGIC_V4)
+                    || record.starts_with(STATE_MAGIC_V5)
+                {
                     let state = decode_state(&record)?;
                     live.extend(
                         self.object_shards
@@ -846,6 +852,7 @@ impl S3WalMetadataStore {
         let (state, checkpoint_bytes, base_position, tail_deltas) = if tail
             .starts_with(STATE_MAGIC_V3)
             || tail.starts_with(STATE_MAGIC_V4)
+            || tail.starts_with(STATE_MAGIC_V5)
         {
             (
                 decode_state(&tail)?,
@@ -863,7 +870,10 @@ impl S3WalMetadataStore {
             let checkpoint = self
                 .read_record_at(&reader, manifest, base_position)
                 .await?;
-            if !(checkpoint.starts_with(STATE_MAGIC_V3) || checkpoint.starts_with(STATE_MAGIC_V4)) {
+            if !(checkpoint.starts_with(STATE_MAGIC_V3)
+                || checkpoint.starts_with(STATE_MAGIC_V4)
+                || checkpoint.starts_with(STATE_MAGIC_V5))
+            {
                 return Err(MetadataError::Corruption(
                     "s3wal delta base is not a full checkpoint".to_owned(),
                 ));
@@ -1125,14 +1135,14 @@ impl LoadedState {
 /// A collection keeps its prepared replacement state in the append plan.
 enum CommitIntent {
     Delta(StateDelta),
-    Collection,
+    Checkpoint,
 }
 
 impl CommitIntent {
     fn delta(&self) -> Option<&StateDelta> {
         match self {
             Self::Delta(delta) => Some(delta),
-            Self::Collection => None,
+            Self::Checkpoint => None,
         }
     }
 }
@@ -1154,6 +1164,7 @@ struct PlannedAppend {
 
 #[derive(Clone)]
 struct StateData {
+    records: imbl::OrdMap<MetadataKey, bytes::Bytes>,
     revision: RepositoryRevision,
     generation: u64,
     births: BTreeMap<ObjectKey, u64>,
@@ -1210,6 +1221,7 @@ impl StateData {
         Ok(Self {
             revision: fresh_revision(None)?,
             generation: 0,
+            records: Default::default(),
             births: BTreeMap::new(),
             base_objects: Arc::new(StateShardMap::default()),
             objects: BTreeMap::new(),
@@ -1231,6 +1243,19 @@ struct S3WalSnapshot {
 
 #[async_trait]
 impl MetadataSnapshot for S3WalSnapshot {
+    async fn get(&self, keys: &[MetadataKey]) -> Result<Vec<Option<bytes::Bytes>>, MetadataError> {
+        records::RecordView(&self.state.records).get(keys)
+    }
+
+    async fn scan(
+        &self,
+        prefix: &MetadataKey,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<MetadataRecord>, MetadataError> {
+        records::RecordView(&self.state.records).scan(prefix, after, limit)
+    }
+
     fn revision(&self) -> RepositoryRevision {
         self.state.revision
     }
@@ -1385,6 +1410,32 @@ impl MetadataSnapshot for S3WalSnapshot {
 
 #[async_trait]
 impl MetadataStore for S3WalMetadataStore {
+    fn supports_metadata_records(&self) -> bool {
+        true
+    }
+
+    async fn commit_checked(
+        &self,
+        mutation: MetadataMutation,
+    ) -> Result<CommitResult, MetadataError> {
+        // Admit new root targets through the repository's retained publication path.
+        if mutation.require_validated_roots
+            && mutation
+                .roots
+                .values()
+                .any(|change| matches!(change, RootChange::Set { .. }))
+        {
+            return Err(MetadataError::RootVerificationRequired);
+        }
+        loop {
+            let revision = self.snapshot().await?.revision();
+            match self.commit(&revision, mutation.clone()).await {
+                Err(MetadataError::StaleRevision { .. }) => continue,
+                result => return result,
+            }
+        }
+    }
+
     async fn pin_store(&self) -> Result<Arc<dyn super::PinStore>, MetadataError> {
         Ok(self.object_shards.pins.clone())
     }
@@ -1471,9 +1522,6 @@ impl MetadataStore for S3WalMetadataStore {
         expected: &RepositoryRevision,
         mutation: MetadataMutation,
     ) -> Result<CommitResult, MetadataError> {
-        if mutation.has_metadata() {
-            return Err(MetadataError::UnsupportedMetadata);
-        }
         let guard = self.commit_lock.clone().lock_owned().await;
         let mut store = self.clone();
         store.object_shards = self.object_shards.for_write_operation();
@@ -1546,7 +1594,9 @@ impl S3WalMetadataStore {
             None
         };
         let outcome = async {
-            let mut delta = (!collection).then(|| StateDelta::for_mutation(expected, &mutation));
+            // A v1 delta cannot represent application records or implicit policy updates.
+            let checkpoint = collection || !mutation.records.is_empty() || mutation.roots.keys().any(|name| current.records.contains_key(&crate::repository::root_policy::policy_key(name)));
+            let mut delta = (!checkpoint).then(|| StateDelta::for_mutation(expected, &mutation));
             let (next, result) = apply_mutation(
                 &self.object_shards,
                 current,
@@ -1560,7 +1610,7 @@ impl S3WalMetadataStore {
             }
             let intent = match delta {
                 Some(delta) => CommitIntent::Delta(delta),
-                None => CommitIntent::Collection,
+                None => CommitIntent::Checkpoint,
             };
             let mut plan = self
                 .plan_append(&mut view, next, &intent, &mut checkpoint_lease)
@@ -1677,7 +1727,7 @@ impl S3WalMetadataStore {
                                 }
                                 // A collection's checkpoint is its whole state
                                 // and names no earlier record.
-                                CommitIntent::Collection => plan.state,
+                                CommitIntent::Checkpoint => plan.state,
                             };
                             plan = self
                                 .plan_append(&mut view, next, &intent, &mut checkpoint_lease)
@@ -1844,6 +1894,24 @@ async fn apply_mutation(
     mut delta: Option<&mut StateDelta>,
 ) -> Result<(StateData, CommitResult), MetadataError> {
     mutation.reject_mixed_collection()?;
+    for (index, check) in mutation.checks.iter().enumerate() {
+        let matches = match check {
+            MetadataCheck::Record { key, expected } => state.records.get(key) == expected.as_ref(),
+            MetadataCheck::Root { name, expected } => {
+                lookup_state_root(shards, &state, name).await?.as_ref() == expected.as_ref()
+            }
+        };
+        if !matches {
+            return Err(MetadataError::CheckFailed { index });
+        }
+    }
+    for (key, value) in mutation.records {
+        if let Some(value) = value {
+            state.records.insert(key, value);
+        } else {
+            state.records.remove(&key);
+        }
+    }
     state.generation = next_generation(state.generation)?;
     let mut result = CommitResult {
         revision: fresh_revision(Some(state.revision))?,
@@ -1948,6 +2016,22 @@ async fn apply_mutation(
         let mut newly_named = Vec::new();
         for change in mutation.roots.into_values() {
             let name = change.name().clone();
+            use crate::repository::root_policy::{last_use, policy_key, policy_value};
+            let policy = policy_key(&name);
+            match change {
+                RootChange::Remove { .. } => {
+                    state.records.remove(&policy);
+                }
+                RootChange::Set { .. }
+                    if state
+                        .records
+                        .get(&policy)
+                        .is_some_and(|value| last_use(value).is_some()) =>
+                {
+                    state.records.insert(policy, policy_value());
+                }
+                _ => {}
+            }
             match change {
                 RootChange::Set { target, .. } => {
                     let previous = lookup_state_root(shards, &state, &name).await?;
@@ -2800,7 +2884,11 @@ fn encode_state(state: &StateData) -> Result<Vec<u8>, MetadataError> {
         ));
     }
     let mut out = Vec::new();
-    out.extend_from_slice(STATE_MAGIC_V4);
+    out.extend_from_slice(if state.records.is_empty() {
+        STATE_MAGIC_V4
+    } else {
+        STATE_MAGIC_V5
+    });
     out.extend_from_slice(state.revision.as_bytes());
     out.extend_from_slice(&state.generation.to_le_bytes());
     let map = encode_state_shard_map(state.base_objects.as_ref()).map_err(|error| {
@@ -2809,6 +2897,18 @@ fn encode_state(state: &StateData) -> Result<Vec<u8>, MetadataError> {
     put_bytes(&mut out, &map);
     out.extend_from_slice(&(state.payload_catalog.len() as u64).to_le_bytes());
     out.extend_from_slice(&state.payload_catalog);
+    if !state.records.is_empty() {
+        let start = out.len();
+        out.extend_from_slice(&(state.records.len() as u64).to_le_bytes());
+        for (key, value) in &state.records {
+            put_bytes(&mut out, key.namespace.as_str().as_bytes());
+            put_bytes(&mut out, &key.key);
+            put_bytes(&mut out, value);
+            if out.len() - start > MAX_RECORD_SECTION {
+                return Err(records::invalid("WAL application records exceed 32 MiB"));
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -2828,13 +2928,13 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 fn decode_state(bytes: &[u8]) -> Result<StateData, MetadataError> {
     let mut input = Input::new(bytes);
     let magic = input.take(STATE_MAGIC_V3.len())?;
-    if magic != STATE_MAGIC_V3 && magic != STATE_MAGIC_V4 {
+    if magic != STATE_MAGIC_V3 && magic != STATE_MAGIC_V4 && magic != STATE_MAGIC_V5 {
         return Err(MetadataError::Corruption(
             "unknown s3wal state record format".to_owned(),
         ));
     }
     let revision = RepositoryRevision::from_bytes(input.take(32)?.try_into().expect("exact width"));
-    let generation = if magic == STATE_MAGIC_V4 {
+    let generation = if magic != STATE_MAGIC_V3 {
         input.u64()?
     } else {
         0
@@ -2851,9 +2951,37 @@ fn decode_state(bytes: &[u8]) -> Result<StateData, MetadataError> {
         )));
     }
     let payload_catalog = input.take(len)?.to_vec();
+    let mut records = imbl::OrdMap::new();
+    if magic == STATE_MAGIC_V5 {
+        let invalid = || MetadataError::Corruption("invalid WAL application record section".into());
+        let count = input.u64()?;
+        let mut size = 8;
+        for _ in 0..count {
+            let namespace = input.bytes()?;
+            let key = input.bytes()?;
+            let value = input.bytes()?;
+            size += 24 + namespace.len() + key.len() + value.len();
+            if size > MAX_RECORD_SECTION
+                || key.len() > records::MAX_KEY_BYTES
+                || value.len() > records::MAX_VALUE_BYTES
+            {
+                return Err(invalid());
+            }
+            let namespace = std::str::from_utf8(namespace)
+                .ok()
+                .and_then(|s| crate::NamespaceId::try_from(s).ok())
+                .ok_or_else(invalid)?;
+            let key = MetadataKey::new(namespace, key.to_vec());
+            if records.get_max().is_some_and(|(last, _)| last >= &key) {
+                return Err(invalid());
+            }
+            records.insert(key, bytes::Bytes::copy_from_slice(value));
+        }
+    }
     input.finish()?;
     let root_count = base_objects.root_count;
     Ok(StateData {
+        records,
         revision,
         generation,
         births: BTreeMap::new(),
@@ -3205,6 +3333,28 @@ mod tests {
         .unwrap();
         drop(snapshot);
         crate::repository::Repository::new(payloads, state)
+    }
+
+    #[test]
+    fn record_checkpoints_require_complete_ordered_entries() {
+        let mut state = StateData::empty().unwrap();
+        let key = |byte| MetadataKey::new("app.v1".parse().unwrap(), vec![byte]);
+        for byte in [0, 255] {
+            state.records.insert(key(byte), bytes::Bytes::new());
+        }
+        let mut encoded = encode_state(&state).unwrap();
+        assert_eq!(decode_state(&encoded).unwrap().records, state.records);
+        assert!(matches!(
+            decode_state(&encoded[..encoded.len() - 1]),
+            Err(MetadataError::Corruption(_))
+        ));
+        // The second key is followed only by an empty value's length.
+        let offset = encoded.len() - 9;
+        encoded[offset] = 0;
+        assert!(matches!(
+            decode_state(&encoded),
+            Err(MetadataError::Corruption(_))
+        ));
     }
 
     #[test]

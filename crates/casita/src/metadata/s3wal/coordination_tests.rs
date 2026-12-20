@@ -846,22 +846,18 @@ async fn remote_coordination_gc_cancellation_releases_ownership_after_io() {
 }
 
 #[tokio::test]
-async fn cache_requires_application_records_on_shared_storage() {
-    // Exercise the actual remote WAL profile against an isolated object
-    // store. No credentials or network are needed for this negative case.
+async fn cache_identity_survives_wal_reopen() {
     let storage = Arc::new(object_store::memory::InMemory::new());
+    let mut identity = None;
     for writer in ["initial", "reopened"] {
         let inner = rustfs_repository(storage.clone(), "cache-profile", writer).await;
         let repo = crate::Repository {
             inner: inner.into_builtin(),
         };
-        let before = repo.roots().await.unwrap();
-        assert!(!repo.supports_metadata_records());
-        let Err(error) = crate::Cache::open(repo.clone()).await else {
-            panic!("remote profile unexpectedly accepted application records");
-        };
-        assert_eq!(error.kind(), crate::ErrorKind::Unsupported);
-        assert_eq!(repo.roots().await.unwrap(), before);
+        assert!(repo.supports_metadata_records());
+        let cache = crate::Cache::open(repo.clone()).await.unwrap();
+        assert_eq!(identity.get_or_insert(*cache.id()), cache.id());
+        assert!(repo.roots().await.unwrap().is_empty());
         repo.flush().await.unwrap();
     }
 }

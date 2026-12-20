@@ -657,7 +657,7 @@ impl Repository {
     /// metadata or roots. Use this session for both lookup and content opening
     /// to avoid a gap in which a concurrent root removal and GC could retire
     /// the selected content. Root/content reads work on every built-in backend;
-    /// application record reads require local or in-memory storage.
+    /// application record reads require [record support](Self::supports_metadata_records).
     pub async fn retained_reader(&self) -> Result<RetainedReader, Error> {
         Ok(RetainedReader::new(
             self.inner.owned_read_hold().await.app()?,
@@ -697,8 +697,8 @@ impl Repository {
     /// Limits: 4096 checks/changes, 4 KiB keys, 1 MiB values, 16 MiB record input
     /// bytes. Root targets must already exist and have complete verified graphs.
     /// For new content, import under a staging root then atomically replace
-    /// that root and register its indexes here. Root-only commits also work on
-    /// S3; application records require a local or in-memory repository.
+    /// that root and register its indexes here. S3 WAL checkpoints support up to
+    /// 32 MiB of encoded application records per repository.
     pub async fn commit(
         &self,
         checks: Vec<MetadataCheck>,

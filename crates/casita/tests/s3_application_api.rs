@@ -11,8 +11,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use casita::{
-    ErrorKind, MetadataChange, MetadataCheck, MetadataCommitResult, MetadataKey, ObjectKey,
-    Repository, RootName,
+    MetadataChange, MetadataCheck, MetadataCommitResult, MetadataKey, ObjectKey, Repository,
+    RootName,
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -259,45 +259,35 @@ async fn checked_root_commit(repository: &Repository, first: &ObjectKey, second:
     assert_eq!(repository.root(&a).await.unwrap().as_ref(), Some(first));
 
     let record = MetadataKey::new("obrador.v1".parse().unwrap(), "paths/test");
-    assert_eq!(
+    let keys = std::slice::from_ref(&record);
+    assert_eq!(snapshot.get(keys).await.unwrap(), [None]);
+    assert!(
         snapshot
-            .get(std::slice::from_ref(&record))
+            .scan(&record, None, 1)
             .await
-            .unwrap_err()
-            .kind(),
-        ErrorKind::Unsupported
+            .unwrap()
+            .records
+            .is_empty()
     );
-    assert_eq!(
-        snapshot.scan(&record, None, 1).await.unwrap_err().kind(),
-        ErrorKind::Unsupported
-    );
-    let mut mixed = changes.clone();
-    mixed.push(MetadataChange::Set {
+    let mut changes = changes;
+    changes.push(MetadataChange::Set {
         key: record.clone(),
         value: "descriptor".into(),
     });
     assert_eq!(
         repository
-            .commit(Vec::new(), mixed)
-            .await
-            .unwrap_err()
-            .kind(),
-        ErrorKind::Unsupported
-    );
-    assert_eq!(
-        repository
             .commit(
                 vec![MetadataCheck::Record {
-                    key: record,
-                    expected: None
+                    key: record.clone(),
+                    expected: Some("absent".into())
                 }],
                 changes.clone()
             )
             .await
-            .unwrap_err()
-            .kind(),
-        ErrorKind::Unsupported
+            .unwrap(),
+        MetadataCommitResult::Conflict { check_index: 0 }
     );
+    assert_eq!(repository.get(keys).await.unwrap(), [None]);
     assert_eq!(repository.root(&z).await.unwrap().as_ref(), Some(first));
     assert_eq!(repository.root(&a).await.unwrap().as_ref(), Some(first));
 
@@ -322,6 +312,15 @@ async fn checked_root_commit(repository: &Repository, first: &ObjectKey, second:
     ));
     assert_eq!(repository.root(&z).await.unwrap().as_ref(), Some(second));
     assert_eq!(repository.root(&a).await.unwrap(), None);
+    assert_eq!(snapshot.get(keys).await.unwrap(), [None]);
+    assert_eq!(
+        repository.get(keys).await.unwrap(),
+        [Some("descriptor".into())]
+    );
+    assert_eq!(
+        repository.scan(&record, None, 1).await.unwrap().records[0].key,
+        record
+    );
     assert_eq!(snapshot.revision(), original_revision);
     assert_eq!(snapshot.roots().await.unwrap(), original_roots);
     assert_eq!(snapshot.root(&a).await.unwrap().as_ref(), Some(first));

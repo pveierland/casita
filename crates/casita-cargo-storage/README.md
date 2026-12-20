@@ -97,16 +97,16 @@ and should be protected as sensitive operational data.
 ### Repository coverage
 
 The service opens a persistent local repository. The library also supports
-ephemeral memory repositories. Both require checked application records,
-including identity, retention and index versions. A remote S3 WAL repository
-does not implement those records, so opening a cache there returns
-`Unsupported`. No publications are redirected to a different backend.
+memory and experimental S3 WAL repositories. All three provide checked
+records for identity, retention and index versions. S3 WAL writes a v5
+checkpoint on record changes and accepts at most 32 MiB of encoded records
+per repository. Upgrade all writers and readers before enabling cache use.
 
-Run the supported backend matrix and the isolated remote rejection test with
+Run the backend matrix and the isolated remote reopen test with
 
 ```console
 cargo test -p casita --lib cache::tests::partial_ingest_and_pressure
-cargo test -p casita --features s3 --lib cache_requires_application_records
+cargo test -p casita --features s3 --lib cache_identity_survives
 ```
 
 The second command uses the remote metadata implementation with an in-memory
