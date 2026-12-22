@@ -1769,7 +1769,9 @@ impl S3WalMetadataStore {
             let checkpoint = collection
                 || !mutation.records.is_empty()
                 || mutation.roots.keys().any(|name| {
-                    current.records.contains_key(&crate::repository::root_policy::policy_key(name))
+                    current
+                        .records
+                        .contains_key(&crate::repository::root_policy::policy_key(name))
                 });
             let mut delta = (!checkpoint).then(|| StateDelta::for_mutation(expected, &mutation));
             let (next, result) = apply_mutation(
@@ -1824,8 +1826,12 @@ impl S3WalMetadataStore {
                         })?;
                         // Another handle may have advanced the manifest since this
                         // append. Never attach a later witness to an earlier state.
-                        if manifest_and_witness.manifest.next_write_timestamp().offset()
-                            != plan.required_position.offset()+1 {
+                        if manifest_and_witness
+                            .manifest
+                            .next_write_timestamp()
+                            .offset()
+                            != plan.required_position.offset() + 1
+                        {
                             self.checkpoint.lock().unwrap().take();
                             return Ok(result);
                         }
@@ -2239,10 +2245,7 @@ async fn apply_mutation(
 /// Drop the policy of each removed root and record a use of each evictable root
 /// that is set again. Replayed deltas never carry policies, so only a new
 /// mutation reads the clock here.
-fn refresh_root_policies<'a>(
-    state: &mut StateData,
-    changes: impl Iterator<Item = &'a RootChange>,
-) {
+fn refresh_root_policies<'a>(state: &mut StateData, changes: impl Iterator<Item = &'a RootChange>) {
     use crate::repository::root_policy::{last_use, policy_key, policy_value};
 
     for change in changes {
