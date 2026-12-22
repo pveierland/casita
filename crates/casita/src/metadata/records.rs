@@ -234,3 +234,62 @@ pub(crate) fn page_len(records: &[MetadataRecord], limit: usize) -> usize {
         })
         .count()
 }
+
+/// Shared result limits and byte ordering for snapshots backed by persistent maps.
+pub(super) struct RecordView<'a>(pub(super) &'a imbl::OrdMap<MetadataKey, Bytes>);
+
+impl RecordView<'_> {
+    pub(super) fn get(
+        &self,
+        keys: &[MetadataKey],
+    ) -> Result<Vec<Option<bytes::Bytes>>, MetadataError> {
+        validate_get(keys)?;
+        let values: Vec<_> = keys.iter().map(|key| self.0.get(key).cloned()).collect();
+        if values
+            .iter()
+            .flatten()
+            .map(bytes::Bytes::len)
+            .sum::<usize>()
+            > MAX_BATCH_BYTES
+        {
+            return Err(invalid(
+                "metadata get result exceeds 16 MiB; split the batch",
+            ));
+        }
+        Ok(values)
+    }
+
+    pub(super) fn scan(
+        &self,
+        prefix: &MetadataKey,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<MetadataRecord>, MetadataError> {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        validate_scan(prefix, after, limit)?;
+        let lower = match after {
+            Some(key) => Excluded(MetadataKey::new(prefix.namespace.clone(), key.to_vec())),
+            None => Included(prefix.clone()),
+        };
+        let mut result = Vec::new();
+        let mut bytes = 0;
+        for (key, value) in self
+            .0
+            .range((lower, Unbounded))
+            .take_while(|(key, _)| {
+                key.namespace == prefix.namespace && key.key.starts_with(&prefix.key)
+            })
+            .take(limit + 1)
+        {
+            bytes += key.key.len() + value.len();
+            result.push(MetadataRecord {
+                key: key.clone(),
+                value: value.clone(),
+            });
+            if bytes > MAX_BATCH_BYTES {
+                break;
+            }
+        }
+        Ok(result)
+    }
+}

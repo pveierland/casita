@@ -1,0 +1,120 @@
+{
+  "cargo": "3ebe6d9c12811b6454b131391dade341a9a67c4f942b39ee744a1b5f7c2a8f82",
+  "events": [
+    {
+      "start_ms": 50.448660000256496
+    },
+    {
+      "stop_ms": 17.55517000128748
+    },
+    {
+      "start_ms": 33.961754001211375
+    },
+    {
+      "stop_ms": 12.431806997483363
+    }
+  ],
+  "jobs": 3,
+  "lock": "48440de0c6e7cc2647397d88341cf465dade6b07de4d793227cd849af2dc8649",
+  "mode": "persistent",
+  "phases": [
+    {
+      "bytes": 6217536,
+      "child_cpu_s": 5.701689999999999,
+      "compiler_hits": 0,
+      "compiler_misses": 6,
+      "disk": {
+        "allocated": 11850752,
+        "logical": 24669154
+      },
+      "executable": "3142d04413638ec6538df099bed9a82e552a18091037a5407bc6d3abedf1a271",
+      "flush": [
+        "   3.923028881s DEBUG cargo::shared_storage::tier::persistence: storage flush totals=Ok(Totals { prefetched: 0, misses: 6, unavailable: 0, invalid: 0, cancelled: 0, conflicts: 0, index_reads: 12, index_writes: 6, blob_reads: 0, blob_writes: 18, io_time: 1.704089297s, bytes_read: 0, bytes_written: 6217536, uploads: 6, obsolete: 0 }) pending=0 elapsed=80.272\u00b5s"
+      ],
+      "methods": {
+        "Get": 12,
+        "GetCapabilities": 1,
+        "Put": 18,
+        "PutIf": 6
+      },
+      "outcomes": {
+        "STATUS_MISSING": 12,
+        "STATUS_STORED": 24,
+        "capabilities": 1
+      },
+      "pending": 0,
+      "phase": "producer",
+      "repository": {
+        "allocated": 4799488,
+        "logical": 7407815
+      },
+      "rustc": 9,
+      "wall_s": 3.9465673259983305
+    },
+    {
+      "bytes": 6679903,
+      "child_cpu_s": 5.192812999999999,
+      "compiler_hits": 2,
+      "compiler_misses": 4,
+      "disk": {
+        "allocated": 12723200,
+        "logical": 24669146
+      },
+      "executable": "3142d04413638ec6538df099bed9a82e552a18091037a5407bc6d3abedf1a271",
+      "flush": [
+        "   3.983033854s DEBUG cargo::shared_storage::tier::persistence: storage flush totals=Ok(Totals { prefetched: 2, misses: 0, unavailable: 0, invalid: 0, cancelled: 1, conflicts: 0, index_reads: 7, index_writes: 0, blob_reads: 9, blob_writes: 12, io_time: 905.81377ms, bytes_read: 1218441, bytes_written: 5461462, uploads: 4, obsolete: 0 }) pending=0 elapsed=291.089\u00b5s"
+      ],
+      "methods": {
+        "Get": 16,
+        "GetCapabilities": 1,
+        "Put": 12
+      },
+      "outcomes": {
+        "STATUS_PRESENT": 16,
+        "STATUS_STORED": 12,
+        "capabilities": 1
+      },
+      "pending": 0,
+      "phase": "consumer",
+      "repository": {
+        "allocated": 4828160,
+        "logical": 7374384
+      },
+      "rustc": 7,
+      "wall_s": 4.013002806997974
+    },
+    {
+      "bytes": 8571,
+      "child_cpu_s": 0.10293199999999914,
+      "compiler_hits": 0,
+      "compiler_misses": 0,
+      "disk": {
+        "allocated": 12723200,
+        "logical": 24669146
+      },
+      "executable": "3142d04413638ec6538df099bed9a82e552a18091037a5407bc6d3abedf1a271",
+      "flush": [
+        "   0.265332023s DEBUG cargo::shared_storage::tier::persistence: storage flush totals=Ok(Totals { prefetched: 0, misses: 6, unavailable: 0, invalid: 0, cancelled: 0, conflicts: 0, index_reads: 6, index_writes: 0, blob_reads: 0, blob_writes: 0, io_time: 157.800032ms, bytes_read: 8571, bytes_written: 0, uploads: 0, obsolete: 0 }) pending=0 elapsed=9.097338ms"
+      ],
+      "methods": {
+        "Get": 6,
+        "GetCapabilities": 1
+      },
+      "outcomes": {
+        "STATUS_PRESENT": 6,
+        "capabilities": 1
+      },
+      "pending": 0,
+      "phase": "warm",
+      "repository": {
+        "allocated": 4824064,
+        "logical": 7374384
+      },
+      "rustc": 0,
+      "wall_s": 0.2845190910011297
+    }
+  ],
+  "project": "pulldown-cmark",
+  "service": "3dee46e2cdbc8393141982a6c620233e31e854fbeda5a76aae88594a3ceb947f",
+  "source": "09ea14a8dd8f271874e8484b2c2ab4f689703c06532bcccc0305a9f489933dd1"
+}

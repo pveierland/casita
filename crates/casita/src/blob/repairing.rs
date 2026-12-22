@@ -559,6 +559,17 @@ impl BlobGc for RepairingBlobStore {
         self.near.reclaim_metadata_pinned(pins, owned_claims).await
     }
 
+    async fn reclaim_metadata_with_catalog(
+        &self,
+        pins: std::sync::Arc<dyn crate::metadata::PinStore>,
+        owned_claims: std::collections::BTreeSet<crate::metadata::PinToken>,
+        published: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        self.near
+            .reclaim_metadata_with_catalog(pins, owned_claims, published)
+            .await
+    }
+
     async fn metadata_reclaim_due(&self) -> Result<bool, Error> {
         let _guard = self.gate.read().await;
         self.near.metadata_reclaim_due().await

@@ -25,7 +25,7 @@ and `IntegrityDisposition`.
 | Filesystem | `checkout` |
 | Objects | `object`, `open`, `open_verified` |
 | Consistent reads | `metadata_reader`, `retained_reader` |
-| Application metadata | `get`, `scan`, `commit` |
+| Application metadata | `supports_metadata_records`, `get`, `scan`, `commit` |
 | Names | `root`, `roots`, `set_root`, `compare_and_set_root`, `remove_root`, `root_retention`, `set_root_retention`, `set_root_with_retention`, `touch_root` |
 | Archives | `export_casitar` |
 | Maintenance | `preview_collection`, `collect`, `try_collect`, `vacuum`, `fsck`, `flush` |
@@ -75,7 +75,11 @@ Both expose their `ObjectRecord` through `record()`.
 payloads from collection. Use `retained_reader` when a root or metadata lookup
 and the content read must share a protected snapshot. `get`, `scan`, and
 `commit` operate on namespaced application metadata where the backend supports
-it. `Error` exposes `kind()` and `retry_disposition()` and preserves the
+it. Check `supports_metadata_records()` before opening a cache. The experimental
+S3 profile writes record changes as v5 checkpoints. All readers and writers
+must understand that format before publishing records. Encoded records
+including namespace, key, value and length fields have a combined 32 MiB
+limit per repository. `Error` exposes `kind()` and `retry_disposition()` and preserves the
 standard error source chain.
 
 `set_root` unconditionally creates or replaces a name after verifying the
@@ -86,12 +90,14 @@ conflicts internally. It compares current values, not root-change history, so a
 delayed duplicate create can succeed after a removal; the
 [multi-owner guide](/guides/s3-multi-owner/) shows a fenced transition built
 from `commit`. `remove_root` likewise requires an exact expected target.
-Local roots are permanent by default. `set_root_retention` marks an existing
+Roots are permanent by default. `set_root_retention` marks an existing
 root `RootRetention::Evictable` or `RootRetention::Permanent`;
 `set_root_with_retention` sets a root and its policy atomically. Applications
 using an evictable root can call `touch_root` after a successful read to update
 its eviction order. The CLI's artifact checkout, restore, and run paths do this
-automatically. The S3 profile does not support evictable root policy.
+automatically. S3 stores the same policy alongside roots. Only local storage
+automatically evicts roots under disk pressure. Shared caches require explicit
+eviction and collection.
 Filesystem and tar import requests also accept `with_retention`, which publishes
 the imported root and its policy atomically.
 

@@ -767,6 +767,35 @@ pub trait BlobGc: BlobStore {
         ))
     }
 
+    /// Reclaim under collector ownership, retaining the published catalog even
+    /// if a delayed reader synchronizes this handle to an older snapshot.
+    /// Existing adapters receive the extra root through their pin ledger.
+    /// Native implementations can mark it directly without creating a pin.
+    async fn reclaim_metadata_with_catalog(
+        &self,
+        pins: std::sync::Arc<dyn crate::metadata::PinStore>,
+        owned_claims: std::collections::BTreeSet<crate::metadata::PinToken>,
+        published: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        use crate::metadata::{DataPin, DataPinLease, PinScope};
+        let Some(catalog) = published else {
+            return self.reclaim_metadata_pinned(pins, owned_claims).await;
+        };
+        let protection = DataPin {
+            scope: PinScope::Staging,
+            catalog: Some(catalog.to_vec()),
+            resources: Default::default(),
+        };
+        let Some(_pin) = DataPinLease::try_acquire(pins.clone(), protection)
+            .await
+            .map_err(std::io::Error::other)?
+        else {
+            // Admission conflicted with collection. Leave cleanup pending.
+            return Ok(());
+        };
+        self.reclaim_metadata_pinned(pins, owned_claims).await
+    }
+
     /// Whether the backend has durably recorded metadata eligible for a
     /// later exclusive reclamation pass.
     async fn metadata_reclaim_due(&self) -> Result<bool, Error> {

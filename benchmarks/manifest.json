@@ -552,6 +552,51 @@
   ],
   "entrypoints": [
     {
+      "id": "cargo-projects",
+      "suite_id": "repository-e2e",
+      "title": "Linked libraries, service latency and locked source recovery in private checkouts",
+      "kind": "module",
+      "target": "benchmarks.suites.cargo_projects",
+      "profiles": ["smoke", "standard"],
+      "correctness": ["private linked library", "runtime identity", "fresh no-op"]
+    },
+    {
+      "id": "cargo-storage-s3",
+      "suite_id": "repository-e2e",
+      "title": "Cargo storage socket latency with a shared RustFS repository",
+      "kind": "module",
+      "target": "benchmarks.suites.cargo_storage_s3",
+      "profiles": ["smoke", "standard"],
+      "correctness": ["checked Connect outcomes", "byte-for-byte verified readback", "independent cache audit"]
+    },
+    {
+      "id": "cargo-storage",
+      "suite_id": "repository-e2e",
+      "title": "Cargo storage socket throughput, mixed workloads and latency",
+      "kind": "module",
+      "target": "benchmarks.suites.cargo_storage",
+      "profiles": ["smoke", "standard"],
+      "correctness": ["checked Connect outcomes", "one conditional winner per contended index", "replayed creates preserve the original bytes", "byte-for-byte verified readback"]
+    },
+    {
+      "id": "cargo-worktrees",
+      "suite_id": "repository-e2e",
+      "title": "Cargo worktree builds with private outputs",
+      "kind": "module",
+      "target": "benchmarks.suites.cargo_worktrees",
+      "profiles": ["smoke", "standard"],
+      "correctness": ["linked library values", "checkout path", "fresh no-op"]
+    },
+    {
+      "id": "cache-pressure",
+      "suite_id": "repository-e2e",
+      "title": "Checked cache eviction and access tracking",
+      "kind": "module",
+      "target": "benchmarks.suites.cache_pressure",
+      "profiles": ["smoke", "standard"],
+      "correctness": ["checked removals", "retained counts", "coalesced writes"]
+    },
+    {
       "id": "chunk-hash-batch",
       "suite_id": "native-git",
       "title": "Bounded chunk hash jobs across count, byte and admission boundaries",

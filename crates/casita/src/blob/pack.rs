@@ -5034,7 +5034,7 @@ impl PackedChunks {
         &self,
         pinned_catalogs: &[Bytes],
     ) -> io::Result<CatalogReclaimStats> {
-        self.reclaim_catalog_objects_inner(pinned_catalogs, None)
+        self.reclaim_catalog_objects_inner(pinned_catalogs, None, None)
             .await
     }
 
@@ -5044,9 +5044,10 @@ impl PackedChunks {
         &self,
         store: Arc<dyn crate::metadata::PinStore>,
         owned_claims: BTreeSet<crate::metadata::PinToken>,
+        published: Option<&[u8]>,
     ) -> io::Result<()> {
         match self
-            .reclaim_catalog_objects_pinned(store, owned_claims)
+            .reclaim_catalog_objects_pinned(store, owned_claims, published)
             .await
         {
             Err(error)
@@ -5065,6 +5066,7 @@ impl PackedChunks {
         &self,
         store: Arc<dyn crate::metadata::PinStore>,
         owned_claims: BTreeSet<crate::metadata::PinToken>,
+        published: Option<&[u8]>,
     ) -> io::Result<CatalogReclaimStats> {
         let inventory = Arc::new(store.inventory().await.map_err(io::Error::other)?);
         let mut catalogs = BTreeSet::new();
@@ -5083,14 +5085,19 @@ impl PackedChunks {
             inventory,
             owned_claims: Arc::new(owned_claims),
         };
-        self.reclaim_catalog_objects_inner(&catalogs.into_iter().collect::<Vec<_>>(), Some(&mark))
-            .await
+        self.reclaim_catalog_objects_inner(
+            &catalogs.into_iter().collect::<Vec<_>>(),
+            Some(&mark),
+            published,
+        )
+        .await
     }
 
     async fn reclaim_catalog_objects_inner(
         &self,
         pinned_catalogs: &[Bytes],
         pin_mark: Option<&CatalogPinMark>,
+        published: Option<&[u8]>,
     ) -> io::Result<CatalogReclaimStats> {
         const DELETE_BATCH: usize = 1_000;
 
@@ -5115,6 +5122,11 @@ impl PackedChunks {
         let mut retained = HashSet::new();
         if let Some(current) = &current {
             self.mark_catalog_objects(current, &mut retained).await?;
+        }
+        // The durable root is independent of the synchronized reader view.
+        // It does not defer clearing the marker once the last reader leaves.
+        if let Some(root) = published.filter(|root| Some(*root) != current.as_deref()) {
+            self.mark_catalog_objects(root, &mut retained).await?;
         }
         for catalog in pinned_catalogs {
             self.mark_catalog_objects(catalog, &mut retained).await?;
@@ -10045,7 +10057,7 @@ mod tests {
         fault.fail_catalog_delete(1);
         assert!(
             writer
-                .reclaim_catalog_objects_pinned(ledger.clone(), BTreeSet::new())
+                .reclaim_catalog_objects_pinned(ledger.clone(), BTreeSet::new(), None)
                 .await
                 .is_err()
         );
@@ -10058,7 +10070,7 @@ mod tests {
         fault.disarm();
         assert_eq!(
             writer
-                .reclaim_catalog_objects_pinned(ledger.clone(), BTreeSet::new())
+                .reclaim_catalog_objects_pinned(ledger.clone(), BTreeSet::new(), None)
                 .await
                 .unwrap_err()
                 .kind(),
@@ -10068,7 +10080,7 @@ mod tests {
         // The owning collector can retry using its original exact claim.
         let owned = failed.deletions.keys().cloned().collect::<BTreeSet<_>>();
         writer
-            .reclaim_catalog_objects_pinned(ledger.clone(), owned.clone())
+            .reclaim_catalog_objects_pinned(ledger.clone(), owned.clone(), None)
             .await
             .unwrap();
         assert!(objects.head(&path).await.is_err());
@@ -10358,7 +10370,7 @@ mod tests {
             let ledger = ledger.clone();
             async move {
                 writer
-                    .reclaim_catalog_metadata_pinned(ledger, BTreeSet::new())
+                    .reclaim_catalog_metadata_pinned(ledger, BTreeSet::new(), None)
                     .await
             }
         });
@@ -10395,7 +10407,7 @@ mod tests {
         );
         writer.resolve_state_catalog(&catalog).await.unwrap();
         writer
-            .reclaim_catalog_metadata_pinned(ledger.clone(), BTreeSet::new())
+            .reclaim_catalog_metadata_pinned(ledger.clone(), BTreeSet::new(), None)
             .await
             .unwrap();
         assert_eq!(
@@ -11428,7 +11440,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let pinned = writer
-            .reclaim_catalog_objects_pinned(ledger.clone(), BTreeSet::new())
+            .reclaim_catalog_objects_pinned(ledger.clone(), BTreeSet::new(), None)
             .await
             .unwrap();
         assert!(objects.head(&candidate_path).await.is_ok());
@@ -11472,7 +11484,7 @@ mod tests {
             .unwrap()
             .unwrap();
         writer
-            .reclaim_catalog_objects_pinned(ledger.clone(), BTreeSet::new())
+            .reclaim_catalog_objects_pinned(ledger.clone(), BTreeSet::new(), None)
             .await
             .unwrap();
         assert!(
@@ -11484,7 +11496,7 @@ mod tests {
         assert!(objects.head(&candidate_path).await.is_ok());
         ledger.release(&pin).await.unwrap();
         let unpinned = writer
-            .reclaim_catalog_objects_pinned(ledger.clone(), BTreeSet::new())
+            .reclaim_catalog_objects_pinned(ledger.clone(), BTreeSet::new(), None)
             .await
             .unwrap();
         assert!(objects.head(&candidate_path).await.is_err());

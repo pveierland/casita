@@ -842,3 +842,121 @@ async fn remote_coordination_gc_cancellation_releases_ownership_after_io() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn cache_identity_survives_wal_reopen() {
+    let storage = Arc::new(object_store::memory::InMemory::new());
+    let mut identity = None;
+    for writer in ["initial", "reopened"] {
+        let inner = rustfs_repository(storage.clone(), "cache-profile", writer).await;
+        let repo = crate::Repository {
+            inner: inner.into_builtin(),
+        };
+        assert!(repo.supports_metadata_records());
+        let cache = crate::Cache::open(repo.clone()).await.unwrap();
+        assert_eq!(identity.get_or_insert(*cache.id()), cache.id());
+        assert!(repo.roots().await.unwrap().is_empty());
+        repo.flush().await.unwrap();
+    }
+}
+
+async fn shared_cache(storage: Arc<dyn object_store::ObjectStore>, writer: &str) -> crate::Cache {
+    let inner = rustfs_repository(storage, "shared-cache", writer).await;
+    crate::Cache::open(crate::Repository {
+        inner: inner.into_builtin(),
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn shared_cache_conditional_publication_has_one_durable_winner() {
+    use crate::{CacheKey, CachePublication};
+    use tokio::io::AsyncReadExt;
+    let storage = Arc::new(object_store::memory::InMemory::new());
+    let first = shared_cache(storage.clone(), "first").await;
+    let second = shared_cache(storage.clone(), "second").await;
+    let key = [7; 32];
+    let mut version = None;
+    for round in 0..3 {
+        let mut a = &b"left"[..];
+        let mut b = &b"else"[..];
+        let (left, right) = tokio::join!(
+            first.put_if(key, version, 4, &mut a),
+            second.put_if(key, version, 4, &mut b)
+        );
+        let expected = match (left.unwrap(), right.unwrap()) {
+            (CachePublication::Stored, CachePublication::Conflict) => b"left",
+            (CachePublication::Conflict, CachePublication::Stored) => b"else",
+            outcomes => panic!("unexpected outcomes in round {round}: {outcomes:?}"),
+        };
+        let observer = shared_cache(storage.clone(), "observer").await;
+        let mut hit = observer.get(CacheKey::Index(key)).await.unwrap().unwrap();
+        let mut actual = Vec::new();
+        hit.reader.read_to_end(&mut actual).await.unwrap();
+        assert_eq!(&actual[..], expected);
+        assert_ne!(hit.version, version);
+        version = Some(hit.version.unwrap());
+        drop(hit);
+        observer.repository().flush().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn shared_cache_eviction_respects_versions_and_live_readers() {
+    use crate::{CacheKey, CachePublication};
+    use tokio::io::AsyncReadExt;
+    let storage = Arc::new(object_store::memory::InMemory::new());
+    let owner = shared_cache(storage.clone(), "owner").await;
+    let collector = shared_cache(storage.clone(), "collector").await;
+    let key = [8; 32];
+    let index = CacheKey::Index(key);
+    let bytes = vec![17; 524_289];
+    assert_eq!(
+        owner
+            .put_if(key, None, bytes.len() as u64, &mut bytes.as_slice())
+            .await
+            .unwrap(),
+        CachePublication::Stored
+    );
+    let mut hit = owner.get(index).await.unwrap().unwrap();
+    let root = owner.root_name(index);
+    let repo = collector.repository();
+    assert_eq!(
+        repo.root_retention(&root).await.unwrap(),
+        Some(crate::RootRetention::Evictable)
+    );
+    repo.set_root_retention(&root, crate::RootRetention::Permanent)
+        .await
+        .unwrap();
+    assert_eq!(owner.plan_eviction(0, 1).await.unwrap().entries(), 0);
+    repo.set_root_retention(&root, crate::RootRetention::Evictable)
+        .await
+        .unwrap();
+    let stale = collector.plan_eviction(0, 1).await.unwrap();
+    assert_eq!(stale.entries(), 1);
+    assert_eq!(
+        owner
+            .put_if(key, hit.version, bytes.len() as u64, &mut bytes.as_slice())
+            .await
+            .unwrap(),
+        CachePublication::Stored
+    );
+    assert_eq!(stale.apply().await.unwrap(), 0);
+    let fresh = collector.plan_eviction(0, 1).await.unwrap();
+    assert_eq!(fresh.apply().await.unwrap(), 1);
+    assert!(owner.get(index).await.unwrap().is_none());
+    let repo = collector.repository();
+    repo.flush().await.unwrap();
+    assert_eq!(repo.collect().await.unwrap().logical_objects, 0);
+    let mut actual = Vec::new();
+    hit.reader.read_to_end(&mut actual).await.unwrap();
+    assert_eq!(actual, bytes);
+    drop(hit);
+    repo.flush().await.unwrap();
+    assert_eq!(repo.collect().await.unwrap().logical_objects, 1);
+    let reopened = shared_cache(storage, "reopened").await;
+    assert!(reopened.get(index).await.unwrap().is_none());
+    assert!(reopened.repository().fsck().await.unwrap().is_clean());
+    reopened.repository().flush().await.unwrap();
+}

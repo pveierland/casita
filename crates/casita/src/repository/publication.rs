@@ -57,22 +57,25 @@ impl PublicationBase {
 
 /// One budget shared by stale-revision and pre-append maintenance retries.
 /// Check deadlines between attempts, never by cancelling a submitted commit.
-pub(super) struct PublicationRetry {
+pub(crate) struct PublicationRetry {
     attempts: u32,
     deadline: tokio::time::Instant,
 }
 
 impl PublicationRetry {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             attempts: 1,
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         }
     }
 
-    pub(super) async fn wait(&mut self) -> bool {
+    pub(crate) async fn wait(&mut self) -> bool {
         if self.attempts >= 32 || tokio::time::Instant::now() >= self.deadline {
             return false;
+        }
+        if let Some(record) = crate::cache::timings::current() {
+            record.lock().unwrap().retries += 1;
         }
         let cap = (10_u64 << self.attempts.min(5)).min(250);
         let mut entropy = [0; 2];
@@ -387,6 +390,7 @@ impl Publication {
     ) -> LockedCommit {
         let publication = self.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
+        let timings = crate::cache::timings::current();
         crate::metadata::spawn_lease_task(async move {
             let _protection = protection;
             let catalog_only = mutation.is_none();
@@ -398,6 +402,7 @@ impl Publication {
                     phase: 3,
                     started: std::time::Instant::now(),
                 };
+                let flush = crate::cache::timings::timer(&timings, |t| &mut t.flush);
                 let prepared = if publication.lock.is_some() {
                     publication.prepare(base).await?
                 } else {
@@ -405,6 +410,7 @@ impl Publication {
                     crate::blob::PreparedCatalog::unchanged()
                 }
                 .with_protection(_protection.clone());
+                drop(flush);
                 match prepared.catalog() {
                     Some(catalog) => {
                         mutation.set_payload_catalog(catalog.to_vec());
@@ -420,7 +426,12 @@ impl Publication {
                     phase: 4,
                     started: std::time::Instant::now(),
                 };
+                let commit = crate::cache::timings::timer(&timings, |t| &mut t.commit);
+                if let Some(record) = &timings {
+                    record.lock().unwrap().commits += 1;
+                }
                 let committed = publication.metadata.commit(&base.revision, mutation).await;
+                drop(commit);
                 #[cfg(test)]
                 drop(phase);
                 #[cfg(test)]

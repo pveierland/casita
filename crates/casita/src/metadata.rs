@@ -749,23 +749,7 @@ struct MemorySnapshot {
 #[async_trait]
 impl MetadataSnapshot for MemorySnapshot {
     async fn get(&self, keys: &[MetadataKey]) -> Result<Vec<Option<bytes::Bytes>>, MetadataError> {
-        records::validate_get(keys)?;
-        let values: Vec<_> = keys
-            .iter()
-            .map(|key| self.records.get(key).cloned())
-            .collect();
-        if values
-            .iter()
-            .flatten()
-            .map(bytes::Bytes::len)
-            .sum::<usize>()
-            > records::MAX_BATCH_BYTES
-        {
-            return Err(records::invalid(
-                "metadata get result exceeds 16 MiB; split the batch",
-            ));
-        }
-        Ok(values)
+        records::RecordView(&self.records).get(keys)
     }
 
     async fn scan(
@@ -774,32 +758,7 @@ impl MetadataSnapshot for MemorySnapshot {
         after: Option<&[u8]>,
         limit: usize,
     ) -> Result<Vec<MetadataRecord>, MetadataError> {
-        use std::ops::Bound::{Excluded, Included, Unbounded};
-        records::validate_scan(prefix, after, limit)?;
-        let lower = match after {
-            Some(key) => Excluded(MetadataKey::new(prefix.namespace.clone(), key.to_vec())),
-            None => Included(prefix.clone()),
-        };
-        let mut result = Vec::new();
-        let mut bytes = 0;
-        for (key, value) in self
-            .records
-            .range((lower, Unbounded))
-            .take_while(|(key, _)| {
-                key.namespace == prefix.namespace && key.key.starts_with(&prefix.key)
-            })
-            .take(limit + 1)
-        {
-            bytes += key.key.len() + value.len();
-            result.push(MetadataRecord {
-                key: key.clone(),
-                value: value.clone(),
-            });
-            if bytes > records::MAX_BATCH_BYTES {
-                break;
-            }
-        }
-        Ok(result)
+        records::RecordView(&self.records).scan(prefix, after, limit)
     }
 
     fn revision(&self) -> RepositoryRevision {

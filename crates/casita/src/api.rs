@@ -355,7 +355,7 @@ impl ApplicationError for TransferError {
     }
 }
 
-trait ApplicationResult<T> {
+pub(crate) trait ApplicationResult<T> {
     fn app(self) -> Result<T, Error>;
 }
 
@@ -363,6 +363,21 @@ impl<T, E: ApplicationError> ApplicationResult<T> for Result<T, E> {
     fn app(self) -> Result<T, Error> {
         self.map_err(ApplicationError::into_application_error)
     }
+}
+
+/// Coordination state at a single ledger revision. A collector may still
+/// be running. These counts are diagnostic and never authorize takeover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CollectionStatus {
+    /// Registered pins, excluding released pins held for collector history.
+    pub active_pins: usize,
+    /// A collector owns the ledger.
+    pub collector_present: bool,
+    /// A logical prune currently fences new payloads.
+    pub prune_pending: bool,
+    /// Unsettled physical deletion batches.
+    pub pending_deletions: usize,
 }
 
 /// Counts selected by a collection preview or removed by collection.
@@ -631,6 +646,14 @@ impl Repository {
         self.inner.checkout(root, target).await.app()
     }
 
+    /// Whether the backend supports ordered application record reads and
+    /// checked record updates atomic with objects and roots. Cache identity,
+    /// index versions and retention policies require this contract. This
+    /// reports backend support without performing I/O or probing permissions.
+    pub fn supports_metadata_records(&self) -> bool {
+        self.inner.metadata().supports_metadata_records()
+    }
+
     /// Open a consistent metadata snapshot on any built-in backend.
     /// Use this reader when multiple lookups or scan pages must share one revision.
     /// For a single application-record batch, use [`Self::get`].
@@ -650,7 +673,7 @@ impl Repository {
     /// metadata or roots. Use this session for both lookup and content opening
     /// to avoid a gap in which a concurrent root removal and GC could retire
     /// the selected content. Root/content reads work on every built-in backend;
-    /// application record reads require local or in-memory storage.
+    /// application record reads require [record support](Self::supports_metadata_records).
     pub async fn retained_reader(&self) -> Result<RetainedReader, Error> {
         Ok(RetainedReader::new(
             self.inner.owned_read_hold().await.app()?,
@@ -661,7 +684,7 @@ impl Repository {
     /// The snapshot lasts only for this call; separate calls may see different
     /// revisions. Use [`Self::metadata_reader`] to share a snapshot across calls.
     pub async fn get(&self, keys: &[MetadataKey]) -> Result<Vec<Option<bytes::Bytes>>, Error> {
-        if !self.inner.metadata().supports_metadata_records() {
+        if !self.supports_metadata_records() {
             return Err(MetadataError::UnsupportedMetadata.into_application_error());
         }
         self.inner.metadata().get_records(keys).await.app()
@@ -690,8 +713,8 @@ impl Repository {
     /// Limits: 4096 checks/changes, 4 KiB keys, 1 MiB values, 16 MiB record input
     /// bytes. Root targets must already exist and have complete verified graphs.
     /// For new content, import under a staging root then atomically replace
-    /// that root and register its indexes here. Root-only commits also work on
-    /// S3; application records require a local or in-memory repository.
+    /// that root and register its indexes here. S3 WAL checkpoints support up to
+    /// 32 MiB of encoded application records per repository.
     pub async fn commit(
         &self,
         checks: Vec<MetadataCheck>,
@@ -699,7 +722,7 @@ impl Repository {
     ) -> Result<MetadataCommitResult, Error> {
         let mut mutation =
             MetadataMutation::with_metadata(checks.clone(), changes.clone()).app()?;
-        if !self.inner.metadata().supports_metadata_records() {
+        if !self.supports_metadata_records() {
             if checks
                 .iter()
                 .any(|check| matches!(check, MetadataCheck::Record { .. }))
@@ -812,7 +835,7 @@ impl Repository {
         self.inner.root_retention(name).await.app()
     }
 
-    /// Set a local root and its retention policy in one publication.
+    /// Set a root and its retention policy in one publication.
     pub async fn set_root_with_retention(
         &self,
         name: RootName,
@@ -825,7 +848,7 @@ impl Repository {
             .app()
     }
 
-    /// Change an existing local root's retention policy.
+    /// Change an existing root's retention policy.
     pub async fn set_root_retention(
         &self,
         name: &RootName,
@@ -924,6 +947,20 @@ impl Repository {
         Ok(output)
     }
 
+    /// Inspect collection coordination without acquiring a data pin or
+    /// starting a collection. On local storage a later collection under the
+    /// filesystem lock can resume interrupted work.
+    pub async fn collection_status(&self) -> Result<CollectionStatus, Error> {
+        let ledger = self.inner.metadata().pin_store().await.app()?;
+        let inventory = ledger.inventory().await.app()?;
+        Ok(CollectionStatus {
+            active_pins: inventory.pins.len().saturating_sub(inventory.retired.len()),
+            collector_present: inventory.collector.is_some(),
+            prune_pending: inventory.logical_prune.is_some(),
+            pending_deletions: inventory.deletions.len(),
+        })
+    }
+
     /// Count unreachable data without deleting it.
     pub async fn preview_collection(&self) -> Result<CollectionReport, Error> {
         Ok(CollectionReport::from_preview(
@@ -972,6 +1009,18 @@ impl Repository {
 mod tests {
     use super::*;
     use crate::{BlobId, Digest, Directory, Node, PathComponent};
+
+    #[tokio::test]
+    async fn cache_capability_is_available_before_initialization() {
+        let dir = tempfile::tempdir().unwrap();
+        for repository in [
+            Repository::memory().unwrap(),
+            Repository::local(dir.path()).await.unwrap(),
+        ] {
+            assert!(repository.supports_metadata_records());
+            assert!(crate::Cache::existing(repository).await.unwrap().is_none());
+        }
+    }
 
     struct NoGenerations;
 

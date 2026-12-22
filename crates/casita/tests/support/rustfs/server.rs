@@ -10,7 +10,7 @@ pub struct Rustfs {
     log: tempfile::NamedTempFile,
     child: Child,
     api: UdpSocket,
-    _console: UdpSocket,
+    console: UdpSocket,
 }
 
 // RustFS can share a TCP port with another RustFS process. Even a successful
@@ -85,42 +85,68 @@ impl Rustfs {
         let log = tempfile::NamedTempFile::new().unwrap();
         let api = reserve_port();
         let console = reserve_port();
-        let address = api.local_addr().unwrap();
         std::fs::create_dir(data.path().join("objects")).unwrap();
         let mut server = Self {
-            child: Command::new("rustfs")
-                .arg("server")
-                .arg(data.path().join("objects"))
-                .arg("--address")
-                .arg(address.to_string())
-                .arg("--console-address")
-                .arg(console.local_addr().unwrap().to_string())
-                .env("RUSTFS_ACCESS_KEY", "minio")
-                .env("RUSTFS_SECRET_KEY", "minio123")
-                .env("RUSTFS_OBS_LOG_STDOUT_ENABLED", "true")
-                .env("RUSTFS_OBS_LOGGER_LEVEL", "info")
-                .env_remove("RUSTFS_OBS_LOG_DIRECTORY")
-                .stdout(Stdio::from(log.as_file().try_clone().unwrap()))
-                .stderr(Stdio::from(log.as_file().try_clone().unwrap()))
-                .spawn()
-                .expect("rustfs from devenv.nix must start"),
+            child: Self::spawn(&data, &log, &api, &console),
             api,
-            _console: console,
+            console,
             data,
             log,
         };
+        server.await_ready();
+        server
+    }
+
+    fn spawn(
+        data: &tempfile::TempDir,
+        log: &tempfile::NamedTempFile,
+        api: &UdpSocket,
+        console: &UdpSocket,
+    ) -> Child {
+        Command::new("rustfs")
+            .arg("server")
+            .arg(data.path().join("objects"))
+            .arg("--address")
+            .arg(api.local_addr().unwrap().to_string())
+            .arg("--console-address")
+            .arg(console.local_addr().unwrap().to_string())
+            .env("RUSTFS_ACCESS_KEY", "minio")
+            .env("RUSTFS_SECRET_KEY", "minio123")
+            .env("RUSTFS_OBS_LOG_STDOUT_ENABLED", "true")
+            .env("RUSTFS_OBS_LOGGER_LEVEL", "info")
+            .env_remove("RUSTFS_OBS_LOG_DIRECTORY")
+            .stdout(Stdio::from(log.as_file().try_clone().unwrap()))
+            .stderr(Stdio::from(log.as_file().try_clone().unwrap()))
+            .spawn()
+            .expect("rustfs from devenv.nix must start")
+    }
+
+    fn await_ready(&mut self) {
+        let address = self.api.local_addr().unwrap();
         // A cold start on Windows can take well over ten seconds.
         let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
-            if let Some(status) = server.child.try_wait().unwrap() {
+            if let Some(status) = self.child.try_wait().unwrap() {
                 panic!("RustFS exited before readiness on {address}: {status}");
             }
             if Self::ready(address) {
-                return server;
+                return;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
         panic!("RustFS did not become ready on {address} within sixty seconds");
+    }
+
+    /// Stop the server while `while_offline` runs, then start it again with the
+    /// same data and addresses. Both ports stay reserved throughout.
+    // Only the service fault-injection test restarts this shared fixture.
+    #[allow(dead_code)]
+    pub fn disconnect(&mut self, while_offline: impl FnOnce()) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        while_offline();
+        self.child = Self::spawn(&self.data, &self.log, &self.api, &self.console);
+        self.await_ready();
     }
 }
 

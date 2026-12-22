@@ -2033,12 +2033,22 @@ impl crate::blob::BlobGc for ChunkedBlobStore {
         pins: Arc<dyn crate::metadata::PinStore>,
         owned_claims: std::collections::BTreeSet<crate::metadata::PinToken>,
     ) -> Result<(), Error> {
+        self.reclaim_metadata_with_catalog(pins, owned_claims, None)
+            .await
+    }
+
+    async fn reclaim_metadata_with_catalog(
+        &self,
+        pins: std::sync::Arc<dyn crate::metadata::PinStore>,
+        owned_claims: std::collections::BTreeSet<crate::metadata::PinToken>,
+        published: Option<&[u8]>,
+    ) -> Result<(), Error> {
         self.reclaim_pages(Some((pins.clone(), owned_claims.clone())))
             .await?;
         if let Some(packed) = &self.packed_chunks {
             packed.refresh().await?;
             packed
-                .reclaim_catalog_metadata_pinned(pins, owned_claims)
+                .reclaim_catalog_metadata_pinned(pins, owned_claims, published)
                 .await?;
         }
         Ok(())

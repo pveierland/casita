@@ -1264,7 +1264,9 @@ where
                 self.pin.protect(inputs).await?;
                 #[cfg(test)]
                 let phase = self.repository.time_publication_phase(0);
+                let queue=crate::cache::timings::timer(&crate::cache::timings::current(),|t|&mut t.queue);
                 let mut state_commit = self.repository.publication.lock().await;
+                drop(queue);
                 #[cfg(test)]
                 drop(phase);
 
